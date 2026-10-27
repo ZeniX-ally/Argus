@@ -27,30 +27,6 @@ public class AppConfig
     public int FeishuFailMergeWindowSec { get; set; } = 60;
     /// <summary>攒满多少条 FAIL 立即冲刷（不等窗口）。范围 1~200。</summary>
     public int FeishuFailMergeMax { get; set; } = 20;
-    /// <summary>采集异常告警（漏采/解析失败堆积/重试队列积压）总开关。</summary>
-    public bool FeishuCollectAlertEnabled { get; set; } = true;
-    /// <summary>采集异常统计窗口（分钟）。范围 5~1440。</summary>
-    public int FeishuCollectAlertWindowMin { get; set; } = 60;
-    /// <summary>窗口内异常解析失败条数阈值（≤0 关闭该维度）。</summary>
-    public int FeishuCollectAlertParseMin { get; set; } = 10;
-    /// <summary>重试队列积压条数阈值（≤0 关闭该维度）。</summary>
-    public int FeishuCollectAlertRetryMin { get; set; } = 20;
-    /// <summary>同一采集告警的最短间隔（分钟），防持续异常刷屏。≤0 不节流。</summary>
-    public int FeishuCollectAlertThrottleMin { get; set; } = 60;
-    /// <summary>每日运行摘要卡（采集量/良率/Top失败项/库健康分/备份状态）。</summary>
-    public bool FeishuDailySummaryEnabled { get; set; } = true;
-    /// <summary>章节群挂告警（同一章节 N 个不同信号同时挂 → 系统性故障）。阈值复用 learn_group_alert_min。</summary>
-    public bool FeishuGroupAlertEnabled { get; set; } = true;
-    /// <summary>正常态偏离告警（PASS 但测量值偏离已学正常态 → 提前预警）。</summary>
-    public bool FeishuDeviationAlertEnabled { get; set; } = true;
-    /// <summary>偏离告警的分数下限（0~100）。低于此分只落库不推送。</summary>
-    public int FeishuDeviationMinScore { get; set; } = 90;
-    /// <summary>偏离告警单日推送上限（防预警变噪音）。</summary>
-    public int FeishuDeviationMaxPerDay { get; set; } = 5;
-    /// <summary>存储健康告警（库健康分低于阈值时推，防「库涨到 10GB 才被发现」）。</summary>
-    public bool FeishuStorageAlertEnabled { get; set; } = true;
-    /// <summary>存储健康告警的分数下限（0~100）。</summary>
-    public int FeishuStorageAlertScore { get; set; } = 60;
     /// <summary>待办超期未闭环告警（每天最多一张汇总卡）。</summary>
     public bool FeishuTodoOverdueEnabled { get; set; } = true;
     /// <summary>待办超期判定天数（未完成态停留 ≥N 天）。</summary>
@@ -190,37 +166,6 @@ public class AppConfig
                 if (root.TryGetProperty("feishu_fail_merge_max", out v) &&
                     v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var fmm) && fmm >= 1 && fmm <= 200)
                     cfg.FeishuFailMergeMax = fmm;
-                if (root.TryGetProperty("feishu_collect_alert_enabled", out v))
-                    cfg.FeishuCollectAlertEnabled = v.ValueKind != JsonValueKind.False;
-                if (root.TryGetProperty("feishu_collect_alert_window_min", out v) &&
-                    v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var caw) && caw >= 5 && caw <= 1440)
-                    cfg.FeishuCollectAlertWindowMin = caw;
-                if (root.TryGetProperty("feishu_collect_alert_parse_min", out v) &&
-                    v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var cap) && cap >= 0)
-                    cfg.FeishuCollectAlertParseMin = cap;
-                if (root.TryGetProperty("feishu_collect_alert_retry_min", out v) &&
-                    v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var car) && car >= 0)
-                    cfg.FeishuCollectAlertRetryMin = car;
-                if (root.TryGetProperty("feishu_collect_alert_throttle_min", out v) &&
-                    v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var cat) && cat >= 0)
-                    cfg.FeishuCollectAlertThrottleMin = cat;
-                if (root.TryGetProperty("feishu_daily_summary_enabled", out v))
-                    cfg.FeishuDailySummaryEnabled = v.ValueKind != JsonValueKind.False;
-                if (root.TryGetProperty("feishu_group_alert_enabled", out v))
-                    cfg.FeishuGroupAlertEnabled = v.ValueKind != JsonValueKind.False;
-                if (root.TryGetProperty("feishu_deviation_alert_enabled", out v))
-                    cfg.FeishuDeviationAlertEnabled = v.ValueKind != JsonValueKind.False;
-                if (root.TryGetProperty("feishu_deviation_min_score", out v) &&
-                    v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var dms) && dms >= 0 && dms <= 100)
-                    cfg.FeishuDeviationMinScore = dms;
-                if (root.TryGetProperty("feishu_deviation_max_per_day", out v) &&
-                    v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var dmd) && dmd >= 1)
-                    cfg.FeishuDeviationMaxPerDay = dmd;
-                if (root.TryGetProperty("feishu_storage_alert_enabled", out v))
-                    cfg.FeishuStorageAlertEnabled = v.ValueKind != JsonValueKind.False;
-                if (root.TryGetProperty("feishu_storage_alert_score", out v) &&
-                    v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var sas) && sas >= 0 && sas <= 100)
-                    cfg.FeishuStorageAlertScore = sas;
                 if (root.TryGetProperty("feishu_todo_overdue_enabled", out v))
                     cfg.FeishuTodoOverdueEnabled = v.ValueKind != JsonValueKind.False;
                 if (root.TryGetProperty("feishu_todo_overdue_days", out v) &&
@@ -413,12 +358,6 @@ public class AppConfig
                     "feishu_banner_img_key_green", "feishu_banner_img_key_yellow",
                     "parsers_path",
                     "feishu_fail_merge_enabled", "feishu_fail_merge_window_sec", "feishu_fail_merge_max",
-                    "feishu_collect_alert_enabled", "feishu_collect_alert_window_min",
-                    "feishu_collect_alert_parse_min", "feishu_collect_alert_retry_min",
-                    "feishu_collect_alert_throttle_min", "feishu_daily_summary_enabled",
-                    "feishu_group_alert_enabled", "feishu_deviation_alert_enabled",
-                    "feishu_deviation_min_score", "feishu_deviation_max_per_day",
-                    "feishu_storage_alert_enabled", "feishu_storage_alert_score",
                     "feishu_todo_overdue_enabled", "feishu_todo_overdue_days", "feishu_todo_overdue_min_severity",
                     "todo_spec_merge",
                     "db_maintenance_hour", "db_storage_auto_optimize", "db_storage_monitor_hours",
@@ -464,18 +403,6 @@ public class AppConfig
                 writer.WriteBoolean("feishu_fail_merge_enabled", FeishuFailMergeEnabled);
                 writer.WriteNumber("feishu_fail_merge_window_sec", FeishuFailMergeWindowSec);
                 writer.WriteNumber("feishu_fail_merge_max", FeishuFailMergeMax);
-                writer.WriteBoolean("feishu_collect_alert_enabled", FeishuCollectAlertEnabled);
-                writer.WriteNumber("feishu_collect_alert_window_min", FeishuCollectAlertWindowMin);
-                writer.WriteNumber("feishu_collect_alert_parse_min", FeishuCollectAlertParseMin);
-                writer.WriteNumber("feishu_collect_alert_retry_min", FeishuCollectAlertRetryMin);
-                writer.WriteNumber("feishu_collect_alert_throttle_min", FeishuCollectAlertThrottleMin);
-                writer.WriteBoolean("feishu_daily_summary_enabled", FeishuDailySummaryEnabled);
-                writer.WriteBoolean("feishu_group_alert_enabled", FeishuGroupAlertEnabled);
-                writer.WriteBoolean("feishu_deviation_alert_enabled", FeishuDeviationAlertEnabled);
-                writer.WriteNumber("feishu_deviation_min_score", FeishuDeviationMinScore);
-                writer.WriteNumber("feishu_deviation_max_per_day", FeishuDeviationMaxPerDay);
-                writer.WriteBoolean("feishu_storage_alert_enabled", FeishuStorageAlertEnabled);
-                writer.WriteNumber("feishu_storage_alert_score", FeishuStorageAlertScore);
                 writer.WriteBoolean("feishu_todo_overdue_enabled", FeishuTodoOverdueEnabled);
                 writer.WriteNumber("feishu_todo_overdue_days", FeishuTodoOverdueDays);
                 writer.WriteString("feishu_todo_overdue_min_severity", FeishuTodoOverdueMinSeverity);

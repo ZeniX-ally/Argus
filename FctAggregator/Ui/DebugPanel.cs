@@ -344,7 +344,7 @@ public class DebugPanel : Panel
 
     private void ProbeLeftover()
     {
-        // 审计：LeftoverAgg.Probe 内部 Process.Start 调 sc/netsh（秒级），必须在后台跑
+        // 审计：LeftoverAgg.Probe 探测 SCM 服务注册表与防火墙规则（跨机器策略下 IO 有耗时），必须在后台跑
         RunBusy("正在探测聚合残留…", () =>
         {
         var hits = LeftoverAgg.Probe();
@@ -420,11 +420,7 @@ public class DebugPanel : Panel
     private void OpenLogDir()
     {
         Directory.CreateDirectory(Logger.LogDirectory);
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-        {
-            FileName = Logger.LogDirectory,
-            UseShellExecute = true,
-        });
+        ShellOpen.Open(Logger.LogDirectory);
         Print($"已打开: {Logger.LogDirectory}");
     }
 

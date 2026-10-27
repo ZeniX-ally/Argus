@@ -207,34 +207,58 @@ public static class UpdateChecker
         catch { return false; }
     }
 
-    public static void ScheduleRestart(int delaySeconds = 3)
+    /// <summary>热升级重启 marker 文件：旧进程把「等谁、等多久」写给新实例。
+    /// explorer.exe 无法传命令行参数，重启链的动态信息经此文件交接。</summary>
+    public sealed record RestartMarker(int Pid, int Seconds);
+
+    /// <summary>marker 文件路径（baseDir 可注入，供自检在临时目录断言）。</summary>
+    public static string RestartMarkerPath(string? baseDir = null)
+        => Path.Combine(baseDir ?? AppConfig.BaseDir, "data", "update_restart.json");
+
+    public static void WriteRestartMarker(int pid, int seconds, string? baseDir = null)
     {
-        var (fileName, args) = RestartCommand("--post-update");
-        var psi = new System.Diagnostics.ProcessStartInfo
-        {
-            FileName = "cmd.exe",
-            Arguments = $"/c ping -n {delaySeconds + 1} 127.0.0.1 > nul & start \"\" \"{fileName}\" {args}",
-            WorkingDirectory = AppConfig.BaseDir,
-            CreateNoWindow = true,
-            UseShellExecute = false,
-        };
-        System.Diagnostics.Process.Start(psi);
-        Logger.Info($"[更新器] 已排定 {delaySeconds}s 后自动重启并完成升级提交");
+        var path = RestartMarkerPath(baseDir);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(new RestartMarker(pid, Math.Max(1, seconds))));
     }
 
-    /// <summary>解析「重启自己」的启动目标。随包 启动.bat 以 `dotnet Argus.dll` 启动时
-    /// Environment.ProcessPath 是 dotnet.exe——直接 `dotnet.exe --post-update` 起不来新实例
-    /// （dotnet 把参数当自己的命令），换装已成功但程序静默消失。此时必须补上 DLL 路径。
-    /// 纯函数（processPath 可注入），供自检断言。</summary>
-    public static (string FileName, string Args) RestartCommand(string extraArgs, string? processPath = null)
+    /// <summary>读取 marker（不删除；消费方读后调 <see cref="DeleteRestartMarker"/>）。不存在/损坏返回 null。</summary>
+    public static RestartMarker? ReadRestartMarker(string? baseDir = null)
+    {
+        try
+        {
+            var path = RestartMarkerPath(baseDir);
+            if (!File.Exists(path)) return null;
+            return System.Text.Json.JsonSerializer.Deserialize<RestartMarker>(File.ReadAllText(path));
+        }
+        catch { return null; }
+    }
+
+    public static void DeleteRestartMarker(string? baseDir = null)
+    {
+        try { File.Delete(RestartMarkerPath(baseDir)); } catch { }
+    }
+
+    /// <summary>重启目标：随包 启动.bat 以 `dotnet Argus.dll` 启动时 Environment.ProcessPath 是
+    /// dotnet.exe——直接重启 dotnet.exe 起不来新实例（dotnet 把参数当自己的命令），必须改经
+    /// 启动.bat 重启（它会补上 DLL 路径）。纯函数（processPath 可注入），供自检断言。</summary>
+    public static string RestartTargetPath(string? processPath = null)
     {
         var exe = processPath ?? Environment.ProcessPath ?? "";
         if (exe.EndsWith("dotnet.exe", StringComparison.OrdinalIgnoreCase))
-        {
-            var dll = Path.Combine(AppConfig.BaseDir, "Argus.dll");
-            return (exe, $"\"{dll}\" {extraArgs}".TrimEnd());
-        }
-        return (exe, extraArgs);
+            return Path.Combine(AppConfig.BaseDir, "启动.bat");
+        return exe;
+    }
+
+    /// <summary>排定热升级重启（门禁加固：不再经 cmd.exe「ping 延迟 + start」链，也不经任何带
+    /// 命令文本的启动——旧 PID/等待秒数写进 marker 文件，经 explorer.exe（字面量目标 + 纯路径参数，
+    /// explorer 把它当要打开的目标执行）拉起新实例。新实例启动时读 marker 等旧进程真实退出
+    /// （Program.Main）；提交由 HasPendingUpdate 兜住，不依赖命令行参数）。</summary>
+    public static void ScheduleRestart(int delaySeconds = 3)
+    {
+        WriteRestartMarker(Environment.ProcessId, delaySeconds);
+        System.Diagnostics.Process.Start("explorer.exe", RestartTargetPath());
+        Logger.Info($"[更新器] 已排定重启：新实例等待本进程(pid={Environment.ProcessId})退出后完成升级提交");
     }
 
     /// <summary>版本号安全文本化：两段版本（1.2）没有 Build，ToString(3) 会抛 ArgumentException。</summary>

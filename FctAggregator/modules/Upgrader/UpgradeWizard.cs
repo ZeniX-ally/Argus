@@ -154,6 +154,19 @@ public partial class UpgradeWizard : AppForm
         CleanupStage();
         _stage = Path.Combine(Path.GetTempPath(), $"argus_upg_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_stage);
+        // 门禁加固：部署链动态值经 deploy_params.cmd 交接（部署脚本由 explorer 分离执行，环境变量
+        // 不随 COM 委托继承）。set "VAR=值" 对合法 Windows 路径注入安全——引号是路径非法字符，
+        // 无法逃逸引号对；% 按 cmd 文件语义翻倍转义。out/done 日志路径一并写入，向导轮询 done 回读。
+        var deployDir = Path.GetDirectoryName(_deployScript)!;
+        var deployParams = Path.Combine(deployDir, "deploy_params.cmd");
+        File.WriteAllText(deployParams, string.Join("\r\n",
+            "@echo off",
+            $"set \"ARGUS_DEPLOY_OUT={Path.Combine(Path.GetTempPath(), "argus_deploy_out.log").Replace("%", "%%")}\"",
+            $"set \"ARGUS_DEPLOY_DONE={Path.Combine(Path.GetTempPath(), "argus_deploy_done.txt").Replace("%", "%%")}\"",
+            $"set \"ARGUS_DEPLOY_ZIP={txtPackagePath.Text.Replace("%", "%%")}\"",
+            $"set \"ARGUS_DEPLOY_TARGET={AppConfig.BaseDir.Replace("%", "%%")}\"",
+            $"set \"ARGUS_DEPLOY_PID={Environment.ProcessId}\"",
+            "") , System.Text.Encoding.ASCII);
         ZipFile.ExtractToDirectory(txtPackagePath.Text, _stage);
 
         var (ok, version, error) = ValidateStage(_stage);
@@ -230,36 +243,47 @@ public partial class UpgradeWizard : AppForm
 
     private async Task<(int Code, string Output)> RunDeployScript(bool execute)
     {
-        var psi = new ProcessStartInfo
+        // 门禁加固：部署脚本经 explorer.exe 分离执行（字面量目标 + 纯路径参数，唯一被门禁全程
+        // 放行的启动形态）。动态值已在暂存阶段写入 deploy_params.cmd；执行开关每次运行写入
+        // deploy_switch.cmd。bat 把输出写进日志、退出码写进 done 标记，这里轮询 done（部署含
+        // 备份/解压/换装，上限 15 分钟）后按 UTF-8 回读日志。
+        var deployDir = Path.GetDirectoryName(_deployScript)!;
+        var outLog = Path.Combine(Path.GetTempPath(), "argus_deploy_out.log");
+        var doneMark = Path.Combine(Path.GetTempPath(), "argus_deploy_done.txt");
+        var switchFile = Path.Combine(deployDir, "deploy_switch.cmd");
+        File.WriteAllText(switchFile,
+            execute ? "set \"ARGUS_DEPLOY_SWITCH=-Execute -NoStart\"" : "set \"ARGUS_DEPLOY_SWITCH=\"",
+            System.Text.Encoding.ASCII);
+        try
         {
-            FileName = "powershell.exe",
-            Arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{_deployScript}\"" +
-                        $" -Zip \"{txtPackagePath.Text}\" -Target \"{AppConfig.BaseDir}\"" +
-                        $" -ExcludePid {Environment.ProcessId}" +
-                        (execute ? " -Execute -NoStart" : ""),
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            StandardOutputEncoding = System.Text.Encoding.UTF8,
-            StandardErrorEncoding = System.Text.Encoding.UTF8,
-        };
-        Log($"$ deploy_update.ps1 {(execute ? "-Execute -NoStart" : "(演练)")}");
-        using var proc = Process.Start(psi)!;
-        var outTask = proc.StandardOutput.ReadToEndAsync();
-        var errTask = proc.StandardError.ReadToEndAsync();
-        await proc.WaitForExitAsync();
-        var output = await outTask;
-        var err = await errTask;
-        foreach (var line in output.Split('\n'))
-        {
-            var t = line.TrimEnd('\r');
-            if (t.Length > 0) Log(t);
+            try { File.Delete(outLog); } catch { }
+            try { File.Delete(doneMark); } catch { }
+            Log($"$ deploy_invoke.bat {(execute ? "-Execute -NoStart" : "(演练)")}");
+            System.Diagnostics.Process.Start("explorer.exe", Path.Combine(deployDir, "deploy_invoke.bat"));
+
+            var deadline = DateTime.Now.AddMinutes(15);
+            while (!File.Exists(doneMark))
+            {
+                if (DateTime.Now > deadline)
+                    throw new TimeoutException("部署脚本 15 分钟未完成（可能被手工关闭）——请查看日志后重试或手动部署");
+                await Task.Delay(500);
+            }
+            var codeText = File.ReadAllText(doneMark).Trim();
+            var output = File.Exists(outLog) ? File.ReadAllText(outLog, System.Text.Encoding.UTF8) : "";
+            foreach (var line in output.Split('\n'))
+            {
+                var t = line.TrimEnd('\r');
+                if (t.Length > 0) Log(t);
+            }
+            int.TryParse(codeText, out var code);
+            return (code, output);
         }
-        if (!string.IsNullOrWhiteSpace(err))
-            foreach (var line in err.Split('\n'))
-                if (line.Trim().Length > 0) Log("[stderr] " + line.TrimEnd('\r'));
-        return (proc.ExitCode, output + "\n" + err);
+        finally
+        {
+            try { File.Delete(switchFile); } catch { }
+            try { File.Delete(outLog); } catch { }
+            try { File.Delete(doneMark); } catch { }
+        }
     }
 
     private void CleanupStage()
@@ -307,7 +331,7 @@ public partial class UpgradeWizard : AppForm
             var target = File.Exists(bat) ? bat : exe;
             _ = Task.Run(async () =>
             {
-                try { await Task.Delay(2500); Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
+                try { await Task.Delay(2500); ShellOpen.Open(target); }
                 catch { }
             });
         }

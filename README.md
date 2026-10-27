@@ -8,7 +8,7 @@ Argus 是一套面向工厂 FCT（Functional Test，功能测试）工位的机�
 
 - **测试数据采集**：扫描 FCT 结果 XML / INI，解析 PASS/FAIL/INTERRUPTED 记录、治具（fixture）归属、不良项明细、测量值（PASS 也采）
 - **FAIL 列表与维修待办闭环**：FAIL 双视图分组、待办登记（只扫近一个月、同类合并、永久保留）、维修看板 4 状态机、人员名单/改名同步、12 列导出（CSV 注入防护）、**FAIL 页测项级明细（项目/值/限值）与日/周/月/季度 CSV 导出**
-- **飞书推送**（共 10 张卡，schema 2.0 交互卡片，可选 `webhook_url` 配置）：FAIL 告警（批量不良自动合并成一张，不刷屏）/ 待办状态变更 / 采集异常与恢复（漏采主动告知）/ 每日运行摘要 / 章节群挂 / 正常态偏离 / 存储健康 / 待办超期
+- **飞书推送**（共 4 张卡，schema 2.0 交互卡片，可选 `webhook_url` 配置）：FAIL 告警（单条卡 + 批量不良自动合并成一张合并卡，不刷屏）/ 待办状态变更 / 待办超期（每天最多一张汇总卡）
 - **测量值与失败项入库**（PASS 也采）：供 FAIL 测项级明细与正常态自学习使用；**分析页已于 v3.50.0 移除**——趋势图 / 漂移 / CPK / 时段归因 / tester 效应量 / TDMS 快照不再运行，`analyze_*` 键保留（采集与保留期仍生效）
 - **机台端自学习**（规格 05 + 正常态 P1）：G49 产品字典驱动故障归并、自基线良率预警、Welford/P² 正常态建模（`learn_normal_enabled` 默认开）
 - **工具箱**：FCT 取数打包（fetch）、TDMS 波形查看（tdms）、FAIL 排行导出（rank）
@@ -79,7 +79,7 @@ Argus.exe backfill [--days N]  历史 PASS 测量值/失败明细/TDMS 回填（
 | `todo_scan_days` | 待办扫描窗口（默认 30 天） |
 | `analyze_*` | 测量值/失败项采集与保留期参数（分析页已于 v3.50.0 移除；漂移/CPK/归因/TDMS 相关键保留但不再运行） |
 | `learn_*` | 机台端自学习：`learn_normal_enabled` 默认开，规格 05 其它键默认关 |
-| `feishu_*` | 飞书卡片：FAIL 合并窗口、采集异常阈值与节流、每日摘要、群挂、偏离分下限、存储健康分、待办超期天数（详见 `config.example.json`） |
+| `feishu_*` | 飞书卡片：FAIL 合并窗口、待办超期天数与严重度门槛、头图按抬头颜色分色（详见 `config.example.json`） |
 
 完整键位见 `FctAggregator/config.example.json`。
 

@@ -12,7 +12,7 @@ public sealed class DeviationEvent
     public double TopScore { get; set; }
     public string DetailJson { get; set; } = "";
     public int Seen { get; set; }
-    /// <summary>当次推卡用的机台号。deviation_events 表没有这一列，不入库。</summary>
+    /// <summary>事件归属机台号（记录 TESTER 优先）。deviation_events 表没有这一列，不入库。</summary>
     public string StationId { get; set; } = "";
 }
 
@@ -33,6 +33,20 @@ public static class DeviationScorer
         if (sigma <= SigmaFloor * 1000) return true;
         var scale = Math.Max(Math.Abs(row.Mean), 1e-9);
         return sigma / scale < 1e-6;
+    }
+
+    /// <summary>偏离事件机台号：这份记录上的号（排除空和 UNKNOWN）→ 进程已识别的号 → config.station_id → 未知机台。
+    /// 纯函数，供自检直接断言。</summary>
+    public static string StationLabel(string? recordStation, AppConfig? cfg)
+    {
+        foreach (var raw in new[] { recordStation, AppState.StationId, cfg?.StationId })
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            var t = raw.Trim();
+            if (t.Equals("UNKNOWN", StringComparison.OrdinalIgnoreCase)) continue;
+            return t;
+        }
+        return "未知机台";
     }
 
     public static double? ScoreOne(NormalModelRow row, double x, DateTime now, int staleDays)
@@ -68,7 +82,7 @@ public static class DeviationScorer
                     }))
                     continue;
                 // 审计 C5：waveform/device 源原本没有过程量闸门——近常量信号 σ≈0 时 1e-6 地板
-                // 把微小波动放大成满分(100)事件并经 MaybeNotifyDeviation 推卡（日封顶 5 条误报）。
+                // 会把微小波动放大成满分(100)事件刷爆偏离事件表。
                 // measurement 源有 ShouldTreatAsProcess，另两个源补一道近常量判定。
                 if (!string.Equals(source, NormalModelStore.SourceMeasurement, StringComparison.Ordinal)
                     && IsNearConstant(row))
@@ -92,15 +106,13 @@ public static class DeviationScorer
                 SignalCount = hits.Count,
                 TopSignal = top.Key,
                 TopScore = top.Score,
-                StationId = LearnAlertMonitor.StationLabel(stationId, cfg),
+                StationId = StationLabel(stationId, cfg),
                 DetailJson = JsonSerializer.Serialize(hits.Select(h => new
                 {
                     signal_key = h.Key, score = h.Score, value = h.Value, mean = h.Mean, sigma = h.Sigma,
                 })),
             };
             db.InsertDeviationEvent(ev);
-            // 达分数下限且当日未超推送封顶时推飞书（PASS 但在偏离 = 比 FAIL 更早的预警）
-            LearnAlertMonitor.MaybeNotifyDeviation(db, cfg, ev);
             return ev;
         }
         catch (Exception ex)

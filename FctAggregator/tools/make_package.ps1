@@ -102,6 +102,7 @@ Copy-WinRuntimes $stageUpd
 Assert-DepsWinFiles $stageUpd
 Copy-Item (Join-Path $root '启动.bat') $stageUpd
 Copy-Item (Join-Path (Join-Path $root 'tools') 'deploy_update.ps1') $stageUpd
+Copy-Item (Join-Path (Join-Path $root 'tools') 'deploy_invoke.bat') $stageUpd
 Write-PackageConfig (Join-Path $stageUpd 'config.json')
 Copy-Item (Join-Path $root 'app_icon.ico') $stageUpd
 foreach ($f in $docs) { Copy-Item (Join-Path $root $f) $stageUpd }

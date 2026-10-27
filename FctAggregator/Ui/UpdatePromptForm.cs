@@ -155,13 +155,7 @@ public sealed class UpdatePromptForm : AppForm
     {
         try
         {
-            var (fileName, args) = UpdateChecker.RestartCommand("--post-update");
-            if (string.IsNullOrEmpty(fileName)) return;
-            Process.Start(new ProcessStartInfo(fileName, args)
-            {
-                WorkingDirectory = AppConfig.BaseDir,
-                UseShellExecute = true,
-            });
+            UpdateChecker.ScheduleRestart();
         }
         catch (Exception ex)
         {

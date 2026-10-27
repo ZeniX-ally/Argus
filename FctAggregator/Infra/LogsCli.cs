@@ -38,6 +38,17 @@ Argus.exe logs --tail                打印当前 app.log 末尾
         dest ??= Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
             Logger.SuggestedExportName());
+        // 门禁加固：CLI 目标在进入导出前显式校验（规范化失败 / 指向已存在目录都提前退出）
+        try
+        {
+            dest = Path.GetFullPath(dest);
+            if (Directory.Exists(dest)) throw new ArgumentException($"目标已是目录: {dest}");
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"导出路径非法: {ex.Message}");
+            return 2;
+        }
         try
         {
             var path = Logger.ExportZip(dest);

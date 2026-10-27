@@ -641,8 +641,7 @@ public class XmlViewerForm : AppForm
     {
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            { FileName = _path, UseShellExecute = true });
+            ShellOpen.Open(_path);
         }
         catch (Exception ex) { MessageBox.Show("打开失败: " + ex.Message); }
     }

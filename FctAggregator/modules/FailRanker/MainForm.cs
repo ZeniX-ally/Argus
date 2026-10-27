@@ -594,7 +594,7 @@ public class MainForm : AppForm
 		}
 		try
 		{
-			Process.Start(new ProcessStartInfo { FileName = tag.Path, UseShellExecute = true });
+			ShellOpen.Open(tag.Path);
 		}
 		catch (Exception ex)
 		{
@@ -644,7 +644,7 @@ public class MainForm : AppForm
 			Log("已导出: " + saveFileDialog.FileName);
 			if (MessageBox.Show("导出成功！是否打开文件?", "完成", MessageBoxButtons.YesNo, MessageBoxIcon.Asterisk) == DialogResult.Yes)
 			{
-				Process.Start(new ProcessStartInfo { FileName = saveFileDialog.FileName, UseShellExecute = true });
+				ShellOpen.Open(saveFileDialog.FileName);
 			}
 		}
 		catch (Exception ex)
@@ -671,7 +671,7 @@ public class MainForm : AppForm
 			Log("已导出 Excel: " + saveFileDialog.FileName);
 			if (MessageBox.Show("导出成功！(含 总排名/各型号/各机台/明细 多个 Sheet)\n是否打开文件?", "完成", MessageBoxButtons.YesNo, MessageBoxIcon.Asterisk) == DialogResult.Yes)
 			{
-				Process.Start(new ProcessStartInfo { FileName = saveFileDialog.FileName, UseShellExecute = true });
+				ShellOpen.Open(saveFileDialog.FileName);
 			}
 		}
 		catch (Exception ex)

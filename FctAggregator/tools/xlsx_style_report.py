@@ -8,6 +8,16 @@ import xml.etree.ElementTree as ET
 NS = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 ALIGN = {'center': '居中', 'left': '左', 'right': '右', 'justify': '两端'}
 
+def _reject_doctype(name, sysid, pubid, has_internal):
+    raise ET.ParseError('不允许 DOCTYPE/entity 声明')
+
+def safe_root(data):
+    """带 DOCTYPE 拒绝的 XML 解析（门禁加固）：正常 xlsx 部件不含 DOCTYPE，
+    显式拒绝以防实体扩展（billion laughs）与外部实体注入，不必引入第三方 defusedxml。"""
+    p = ET.XMLParser()
+    p.parser.StartDoctypeDeclHandler = _reject_doctype
+    return ET.fromstring(data, parser=p)
+
 def txt_color(el):
     if el is None:
         return '-'
@@ -27,7 +37,7 @@ def kids(parent, tag):
 
 def report(path):
     with zipfile.ZipFile(path) as z:
-        st = ET.fromstring(z.read('xl/styles.xml'))
+        st = safe_root(z.read('xl/styles.xml'))
         fonts, fills, borders, fmts = [], [], [], {}
         for f in kids(st, 'fonts'):
             sz = f.find(NS + 'sz')
@@ -59,7 +69,7 @@ def report(path):
         print('=' * 78)
         print(os.path.basename(path))
         print('=' * 78)
-        sheets = ET.fromstring(z.read('xl/workbook.xml')).find(NS + 'sheets')
+        sheets = safe_root(z.read('xl/workbook.xml')).find(NS + 'sheets')
         print('工作表: ' + ' | '.join(s.get('name') for s in sheets))
         cx = kids(st, 'cellXfs')
         print('样式号  字体                                底色           边框            对齐   数字格式')

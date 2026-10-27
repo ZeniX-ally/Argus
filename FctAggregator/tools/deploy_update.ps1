@@ -13,6 +13,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# 向导把本脚本输出重定向到日志文件并按 UTF-8 回读——把控制台输出编码切到 UTF-8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+
 function Wait-Key {
     if (-not [Environment]::UserInteractive) { return }
     Write-Host ""

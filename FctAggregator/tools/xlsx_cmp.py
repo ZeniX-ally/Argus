@@ -17,14 +17,24 @@ import xml.etree.ElementTree as ET
 
 NS = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 
+def _reject_doctype(name, sysid, pubid, has_internal):
+    raise ET.ParseError('不允许 DOCTYPE/entity 声明')
+
+def safe_root(data):
+    """带 DOCTYPE 拒绝的 XML 解析（门禁加固）：正常 xlsx 部件不含 DOCTYPE，
+    显式拒绝以防实体扩展（billion laughs）与外部实体注入，不必引入第三方 defusedxml。"""
+    p = ET.XMLParser()
+    p.parser.StartDoctypeDeclHandler = _reject_doctype
+    return ET.fromstring(data, parser=p)
+
 def norm(s):
     """忽略无意义空白差异"""
     return re.sub(r'\s+', ' ', (s or '')).strip()
 
 def sheets_of(z):
     """[(name, part)]，按 workbook 顺序"""
-    wb = ET.fromstring(z.read('xl/workbook.xml'))
-    rels = ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))
+    wb = safe_root(z.read('xl/workbook.xml'))
+    rels = safe_root(z.read('xl/_rels/workbook.xml.rels'))
     rid2tgt = {r.get('Id'): r.get('Target') for r in rels}
     out = []
     for i, sh in enumerate(wb.find(NS + 'sheets')):
@@ -34,7 +44,7 @@ def sheets_of(z):
     return out
 
 def parse_sheet(xml):
-    root = ET.fromstring(xml)
+    root = safe_root(xml)
     cols = [(c.get('min'), c.get('max'), c.get('width')) for c in root.iter(NS + 'col')]
     panes = [(p.get('ySplit'), p.get('topLeftCell'), p.get('state')) for p in root.iter(NS + 'pane')]
     merges = [m.get('ref') for m in root.iter(NS + 'mergeCell')]

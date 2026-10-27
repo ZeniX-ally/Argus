@@ -1,18 +1,5 @@
 namespace FctAggregator;
 
-/// <summary>存储健康告警卡的载荷。</summary>
-public sealed class StorageAlertPayload
-{
-    public string StationId { get; set; } = "";
-    public int Score { get; set; }
-    public int Threshold { get; set; }
-    public long FileBytes { get; set; }
-    public long WalBytes { get; set; }
-    public double BloatRatio { get; set; }
-    public List<string> Issues { get; set; } = new();
-    public List<string> PlannedActions { get; set; } = new();
-}
-
 /// <summary>待办超期未闭环告警卡的载荷。</summary>
 public sealed class TodoOverduePayload
 {
@@ -25,14 +12,11 @@ public sealed class TodoOverduePayload
 }
 
 /// <summary>
-/// 运维类告警（存储健康 / 待办超期未闭环）。
-///
-/// 两者都跟着**每日维护**跑（数据是「天」级变化，没必要更密），并按日期去重——
+/// 运维类告警（待办超期未闭环）。跟着**每日维护**跑（数据是「天」级变化，没必要更密），并按日期去重——
 /// `DbMaintenance.RunNow` 在每个进程启动时都会补跑一次，不去重就会重启几次推几张。
 /// </summary>
 public static class OpsAlertMonitor
 {
-    public const string MetaStoragePush = "feishu_storage_alert_last_push";
     public const string MetaTodoPush = "feishu_todo_overdue_last_push";
 
     /// <summary>待办列表一次最多列出的条数（超出只给总数提示）。</summary>
@@ -76,43 +60,6 @@ public static class OpsAlertMonitor
     /// <summary>纯判定：按天去重（lastPushDay 为空或不等于今天 → 放行）。</summary>
     public static bool DayAllows(string? lastPushDay, string todayKey)
         => !string.Equals(lastPushDay, todayKey, StringComparison.Ordinal);
-
-    // ───────────────────────── 存储健康 ─────────────────────────
-
-    public static void RunStorageCheck(Database db, AppConfig cfg, DateTime? now = null)
-    {
-        if (db == null || cfg == null || !cfg.FeishuStorageAlertEnabled) return;
-        try
-        {
-            var dayKey = (now ?? DateTime.Now).ToString("yyyy-MM-dd");
-            if (!DayAllows(db.GetMeta(MetaStoragePush), dayKey)) return;
-
-            var report = StorageOptimizer.Evaluate(db, cfg);
-            if (report.Score >= cfg.FeishuStorageAlertScore) return;
-
-            db.SetMeta(MetaStoragePush, dayKey);
-            var station = string.IsNullOrEmpty(cfg.StationId) ? "未知机台" : cfg.StationId;
-            var payload = new StorageAlertPayload
-            {
-                StationId = station,
-                Score = report.Score,
-                Threshold = cfg.FeishuStorageAlertScore,
-                FileBytes = report.FileBytes,
-                WalBytes = report.WalBytes,
-                BloatRatio = report.BloatRatio,
-                Issues = report.Issues.Take(6).ToList(),
-                PlannedActions = report.PlannedActions.Take(4).ToList(),
-            };
-            var url = cfg.WebhookUrl;
-            Logger.Warning($"[存储] 健康分 {report.Score}/100 低于阈值 {cfg.FeishuStorageAlertScore}，已推送告警");
-            Task.Run(async () =>
-            {
-                try { await FeishuNotifier.SendStorageAlert(url, payload); }
-                catch (Exception ex) { Logger.Error($"[存储] 告警推送失败: {ex.Message}"); }
-            });
-        }
-        catch (Exception ex) { Logger.Warning($"[存储] 告警评估异常（已吞并）: {ex.Message}"); }
-    }
 
     // ───────────────────────── 待办超期 ─────────────────────────
 

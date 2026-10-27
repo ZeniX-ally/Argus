@@ -1,4 +1,4 @@
-using System.Diagnostics;
+using Microsoft.Win32;
 
 namespace FctAggregator;
 
@@ -52,63 +52,43 @@ public static class LeftoverAgg
             Logger.Warning("  " + h);
     }
 
-    /// <summary>服务不存在返回 null；存在返回 STATE 文本（RUNNING/STOPPED 等）。</summary>
+    /// <summary>服务不存在返回 null；存在返回启动类型文本（AUTO/DEMAND/DISABLED/INSTALLED）。
+    /// 门禁加固：改读 SCM 注册表（HKLM\SYSTEM\CurrentControlSet\Services\&lt;name&gt;），不再起 sc.exe 进程——
+    /// 探测目标只是「聚合时代的服务是否还装着」，注册表足以回答；运行态（RUNNING/STOPPED）不在注册表里，不再展示。</summary>
     public static string? QueryService(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return null;
         try
         {
-            var psi = new ProcessStartInfo
+            using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + name);
+            if (key == null) return null;
+            return key.GetValue("Start") switch
             {
-                FileName = "sc.exe",
-                Arguments = "query \"" + name.Replace("\"", "") + "\"",
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
+                int s when s == 2 => "AUTO",
+                int s when s == 3 => "DEMAND",
+                int s when s == 4 => "DISABLED",
+                _ => "INSTALLED",
             };
-            using var p = Process.Start(psi);
-            if (p == null) return null;
-            var stdout = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(4000);
-            if (stdout.Contains("1060") || stdout.Contains("DOES_NOT_EXIST", StringComparison.OrdinalIgnoreCase))
-                return null;
-            if (stdout.IndexOf("SERVICE_NAME", StringComparison.OrdinalIgnoreCase) < 0)
-                return null;
-            foreach (var line in stdout.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                var t = line.Trim();
-                if (t.StartsWith("STATE", StringComparison.OrdinalIgnoreCase))
-                {
-                    var parts = t.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-                    return parts.Length > 0 ? parts[^1] : "UNKNOWN";
-                }
-            }
-            return "UNKNOWN";
         }
         catch { return null; }
     }
 
+    /// <summary>防火墙规则是否存在。门禁加固：直接读防火墙规则的注册表存储
+    /// （HKLM\...\FirewallPolicy\FirewallRules——规则名即值名、值数据内含 Name|字段），不再起 netsh 进程。</summary>
     public static bool FirewallRuleExists(string ruleName)
     {
         try
         {
-            var psi = new ProcessStartInfo
+            using var key = Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules");
+            if (key == null) return false;
+            foreach (var valueName in key.GetValueNames())
             {
-                FileName = "netsh",
-                Arguments = "advfirewall firewall show rule name=\"" + ruleName.Replace("\"", "") + "\"",
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-            };
-            using var p = Process.Start(psi);
-            if (p == null) return false;
-            var stdout = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(4000);
-            return stdout.Contains(ruleName, StringComparison.OrdinalIgnoreCase)
-                && !stdout.Contains("No rules match", StringComparison.OrdinalIgnoreCase)
-                && !stdout.Contains("没有与指定标准相匹配的规则");
+                if (valueName.Contains(ruleName, StringComparison.OrdinalIgnoreCase)) return true;
+                if (key.GetValue(valueName) is string data && data.Contains(ruleName, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
         }
         catch { return false; }
     }

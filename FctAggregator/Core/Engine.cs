@@ -15,7 +15,6 @@ public class Engine
     private readonly HashSet<string> _watchedDirs = new(StringComparer.OrdinalIgnoreCase);
     private bool _watchersStopped;
     private System.Threading.Timer? _modelRescanTimer; // 审计 A3：周期重扫型号目录，运行期新型号动态挂监控
-    private System.Threading.Timer? _collectHealthTimer; // 采集健康巡检（漏采/解析失败堆积主动告警）
     private long _lastStatsRefreshTicks; // 审计 A2：入库热路径统计刷新节流
     private volatile bool _initialScanComplete = false;
     private CancellationTokenSource _cts = new();
@@ -36,8 +35,6 @@ public class Engine
     public Database Db => _db;
     public string ResolvedStationId => _stationId;
     public AppConfig Config => _cfg;
-    /// <summary>重试队列当前积压条数（采集异常告警的触发维度之一）。</summary>
-    public int RetryQueueDepth => _retryQueue.Count;
 
     /// <summary>在途路径比较器：Windows 下同一文件大小写不同视为一条。</summary>
     public static StringComparer InFlightPathComparer { get; } = StringComparer.OrdinalIgnoreCase;
@@ -75,9 +72,6 @@ public class Engine
         var dbFile = Path.Combine(dataDir, $"{(string.IsNullOrEmpty(sid) ? "fct" : sid)}.db");
         _db = new Database(dbFile);
         _maintenance = DbMaintenance.StartFor(cfg, _db);
-        // 每日摘要卡需要「重试队列积压」与「已解析机台号」，两者只有 Engine 知道
-        _maintenance.RetryQueueDepthProvider = () => RetryQueueDepth;
-        _maintenance.StationIdProvider = () => _stationId;
         _failBatcher = new FeishuFailBatcher(cfg, _db);
 
         try { DeviceSampleRecorder.Instance.Start(); } catch { }
@@ -155,11 +149,6 @@ public class Engine
         _modelRescanTimer = new System.Threading.Timer(_ => RescanModels(), null,
             TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5));
 
-        // 采集健康巡检：漏采/解析失败堆积此前只能靠翻日志发现（parse_failure_log 只进不出），
-        // 这里周期评估并主动推飞书。首轮延后 5 分钟，避开启动扫描高峰。
-        _collectHealthTimer = new System.Threading.Timer(_ => CheckCollectHealth(), null,
-            TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5));
-
         if (models.Count > 0)
         {
             RefreshStats();
@@ -235,7 +224,6 @@ public class Engine
         try { _retryThread?.Interrupt(); } catch { }
         try { _retryThread?.Join(3000); } catch { }
         try { _modelRescanTimer?.Dispose(); } catch { }
-        try { _collectHealthTimer?.Dispose(); } catch { }
         // 审计：_watchers 的写受 _watcherLock 保护，这里原来无锁遍历 + Clear，
         // 与 RescanModels（5 分钟周期）并发时 foreach 会抛 InvalidOperationException 逃出 Stop→Program.Main；
         // 且 Clear 之后新加的 watcher 永不释放（句柄泄漏且仍向已停止的引擎投递事件）。
@@ -480,15 +468,6 @@ public class Engine
                 }
         }
         catch (Exception ex) { Logger.Warning($"[监控] 新型号周期重扫失败: {ex.Message}"); }
-    }
-
-    /// <summary>周期健康巡检：采集异常（漏采/解析失败堆积）+ 章节群挂 → 飞书主动告警。</summary>
-    private void CheckCollectHealth()
-    {
-        try { CollectHealthMonitor.RunOnce(_db, _cfg, RetryQueueDepth); }
-        catch (Exception ex) { Logger.Warning($"[采集健康] 巡检调度异常: {ex.Message}"); }
-        try { LearnAlertMonitor.RunGroupAlerts(_db, _cfg); }
-        catch (Exception ex) { Logger.Warning($"[自学习] 群挂巡检调度异常: {ex.Message}"); }
     }
 
     private void SyncTodos(string tag)

@@ -26,9 +26,30 @@ static class Program
         catch { }
     }
 
+    /// <summary>热升级重启链（explorer 无参启动）：旧进程把 PID 写进 marker 文件
+    /// （UpdateChecker.ScheduleRestart），本实例在动 data/ 与程序文件前先等它退出——
+    /// 替代原 cmd.exe「ping 固定延迟 + start」链。PID 已不存在立即继续；超时也继续
+    /// （与原固定延迟相同的兜底，失败由换装回滚兜住）。PID 理论上可能被系统复用，
+    /// 超时上限把误等风险限制在几秒内。</summary>
+    static void WaitForPredecessor()
+    {
+        var marker = UpdateChecker.ReadRestartMarker();
+        if (marker is not { } m || m.Pid <= 0) return;
+        UpdateChecker.DeleteRestartMarker();
+        try
+        {
+            using var prev = System.Diagnostics.Process.GetProcessById(m.Pid);
+            if (!prev.WaitForExit(Math.Max(1, m.Seconds) * 1000))
+                Logger.Warning($"[更新器] 等待旧进程(pid={m.Pid})退出超时，继续启动");
+        }
+        catch (ArgumentException) { } // 旧进程已退出（PID 不复存在）——正合预期
+        catch (Exception ex) { Logger.Warning($"[更新器] 等待旧进程异常（忽略）: {ex.Message}"); }
+    }
+
     [STAThread]
     static int Main(string[] args)
     {
+        WaitForPredecessor();
         bool debugMode = args.Any(a => a.Equals("--debug", StringComparison.OrdinalIgnoreCase));
         args = args.Where(a => !a.Equals("--debug", StringComparison.OrdinalIgnoreCase)).ToArray();
 

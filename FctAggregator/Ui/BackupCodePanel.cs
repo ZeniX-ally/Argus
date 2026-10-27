@@ -285,10 +285,7 @@ public sealed class BackupCodePanel : Panel
         try
         {
             Directory.CreateDirectory(dir);
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = dir, UseShellExecute = true,
-            });
+            ShellOpen.Open(dir);
         }
         catch (Exception ex)
         {

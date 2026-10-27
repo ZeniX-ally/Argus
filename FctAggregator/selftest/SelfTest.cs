@@ -2777,307 +2777,9 @@ Argus 统一发布包  v{newer}
             }
         }
 
-        // ============ 采集异常告警 + 每日运行摘要（漏采从「翻日志」变主动告知） ============
+        // ============ 运维告警：待办超期卡 ============
         {
-            Console.WriteLine("\n【采集异常/每日摘要】判定口径 / 卡片内容 / parse_failure_log 查询…");
-
-            var relaxed = new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-
-            // —— 纯判定：该不该告警 / 该不该报恢复 ——
-            Check(CollectHealthMonitor.Decide(false, 0, 10, 0, 20) == CollectAlertDecision.None,
-                "采集判定：一切正常且此前未告警 → 不动");
-            Check(CollectHealthMonitor.Decide(false, 10, 10, 0, 20) == CollectAlertDecision.Alert,
-                "采集判定：解析失败达到阈值（等于也算）→ 告警");
-            Check(CollectHealthMonitor.Decide(false, 0, 10, 20, 20) == CollectAlertDecision.Alert,
-                "采集判定：重试队列积压达到阈值 → 告警");
-            Check(CollectHealthMonitor.Decide(false, 999, 0, 0, 0) == CollectAlertDecision.None,
-                "采集判定：阈值 ≤0 视为关闭该维度");
-            Check(CollectHealthMonitor.Decide(true, 0, 10, 0, 20) == CollectAlertDecision.Recovered,
-                "采集判定：曾告警且现已正常 → 报恢复");
-            Check(CollectHealthMonitor.Decide(true, 999, 0, 0, 0) == CollectAlertDecision.Recovered,
-                "采集判定：两个维度都关闭时，曾告警也要收敛为恢复（不会永久挂着）");
-
-            // —— 纯判定：节流 ——
-            var t0 = new DateTime(2026, 9, 14, 12, 0, 0);
-            Check(CollectHealthMonitor.ThrottleAllows("", t0, 60), "节流：从未推送过 → 放行");
-            Check(!CollectHealthMonitor.ThrottleAllows("2026-09-14 11:30:00", t0, 60), "节流：未到间隔 → 拦下");
-            Check(CollectHealthMonitor.ThrottleAllows("2026-09-14 10:30:00", t0, 60), "节流：已过间隔 → 放行");
-            Check(CollectHealthMonitor.ThrottleAllows("不是时间", t0, 60), "节流：时间戳不可解析 → 放行（不因脏数据静默哑掉）");
-            Check(CollectHealthMonitor.ThrottleAllows("2026-09-14 11:59:00", t0, 0), "节流：阈值 ≤0 → 不节流");
-
-            Check(CollectHealthMonitor.ReasonOf(14, 10, 25, 20).Contains("解析失败 14 条")
-                  && CollectHealthMonitor.ReasonOf(14, 10, 25, 20).Contains("重试队列积压 25 条"),
-                "触发原因：两个维度越线时都给（实得 " + CollectHealthMonitor.ReasonOf(14, 10, 25, 20) + "）");
-            Check(CollectHealthMonitor.ReasonOf(0, 10, 0, 20) == "", "触发原因：都不越线时为空串");
-
-            // —— 纯判定：摘要日期口径（维护默认凌晨跑，应汇总刚结束的昨天）——
-            Check(CollectHealthMonitor.SummaryDayOf(new DateTime(2026, 9, 14, 3, 0, 0)) == new DateTime(2026, 9, 13),
-                "摘要日期：凌晨 3 点跑 → 汇总昨天");
-            Check(CollectHealthMonitor.SummaryDayOf(new DateTime(2026, 9, 14, 14, 0, 0)) == new DateTime(2026, 9, 14),
-                "摘要日期：下午跑 → 汇总当天");
-            Check(CollectHealthMonitor.WindowStart(new DateTime(2026, 9, 14, 12, 0, 0), 60) == "2026-09-14 11:00:00",
-                "采集窗口起点：now - windowMin");
-
-            // —— 错误码中文映射 ——
-            Check(FeishuNotifier.ErrorCodeZh("oversize").Contains("512MB"), "错误码中文：oversize → 文件超上限");
-            Check(FeishuNotifier.ErrorCodeZh("xml_malformed") == "XML 格式错误", "错误码中文：xml_malformed");
-            Check(FeishuNotifier.ErrorCodeZh("read_error").Contains("读取失败"), "错误码中文：read_error");
-            Check(FeishuNotifier.ErrorCodeZh("skip").Contains("正常跳过"), "错误码中文：skip → 正常跳过");
-            Check(FeishuNotifier.ErrorCodeZh("brand_new_code") == "brand_new_code",
-                "错误码中文：未知码原样返回（新增解析器不用改这里）");
-            Check(FeishuNotifier.ErrorCodeZh("") == "未标注", "错误码中文：空码回落「未标注」");
-
-            // —— 采集异常卡 ——
-            var alertPayload = new CollectAlertPayload
-            {
-                StationId = "FCT1",
-                WindowMin = 60,
-                AbnormalCount = 14,
-                ParseThreshold = 10,
-                RetryQueueDepth = 25,
-                RetryThreshold = 20,
-                ByCode = new List<CollectFailureRow>
-                {
-                    new() { ErrorCode = "xml_malformed", Count = 12, SamplePath = @"D:\R\FAIL_1.xml", SkipReason = "xml 解析异常" },
-                    new() { ErrorCode = "read_error", Count = 2, SamplePath = @"D:\R\FAIL_2.xml", SkipReason = "read file failed" },
-                },
-                Recent = new List<CollectFailureItem>
-                {
-                    new() { XmlPath = @"D:\R\Online\E3002781\20260914\FAIL_9.xml", ErrorCode = "xml_malformed", CreatedAt = "2026-09-14 10:05:00" },
-                },
-            };
-            var alertJson = JsonSerializer.Serialize(FeishuNotifier.BuildCollectAlertCard(alertPayload), relaxed);
-            Check(alertJson.Contains("\"template\":\"orange\""), "采集异常卡：header 橙色（要看一眼但非停机事故）");
-            Check(alertJson.Contains("采集异常告警"), "采集异常卡：标题含「采集异常告警」");
-            Check(alertJson.Contains("XML 格式错误 ×12"), "采集异常卡：错误码转中文并带条数");
-            Check(alertJson.Contains("窗口内解析失败 14 条（阈值 10）"), "采集异常卡：触发原因含解析失败维度");
-            Check(alertJson.Contains("重试队列积压 25 条（阈值 20）"), "采集异常卡：触发原因含重试队列维度");
-            Check(alertJson.Contains("最近失败文件") && alertJson.Contains("FAIL_9.xml"), "采集异常卡：列出最近失败文件供定位");
-            Check(alertJson.Contains("漏采会让良率偏高"), "采集异常卡：页脚点明后果（漏采 → 良率偏高）");
-
-            // —— 采集恢复卡 ——
-            var recJson = JsonSerializer.Serialize(
-                FeishuNotifier.BuildCollectRecoverCard("FCT1", "窗口内解析失败 14 条（阈值 10）", 0), relaxed);
-            Check(recJson.Contains("\"template\":\"green\""), "采集恢复卡：header 绿色");
-            Check(recJson.Contains("采集异常已恢复"), "采集恢复卡：标题含「已恢复」");
-            Check(recJson.Contains("此前告警") && recJson.Contains("窗口内解析失败 14 条"), "采集恢复卡：回显此前告警原因");
-            Check(recJson.Contains("当前解析失败"), "采集恢复卡：给出当前值供核对");
-
-            // —— 每日摘要载荷（纯函数）——
-            var sumStats = new StatsData { Pass = 97, Fail = 3, Interrupted = 1 };
-            var sum = CollectHealthMonitor.BuildDailySummary("FCT1", new DateTime(2026, 9, 13), sumStats,
-                new List<TopFailItem> { new() { FailItem = "KL30_1", Count = 2, Ratio = 66.7 } },
-                88, 123456789, @"D:\backup\local_20260913.db", 4, 7, 60);
-            Check(sum.Total == 100 && Math.Abs(sum.YieldPct - 97.0) < 0.01,
-                $"摘要：综合良率 = PASS/(PASS+FAIL)（实得 {sum.YieldPct}%）");
-            Check(sum.Interrupted == 1, "摘要：中断单独列出、不计入良率分母");
-            Check(sum.BackupOk && sum.BackupName == "local_20260913.db", "摘要：备份只取文件名并标记成功");
-
-            var sumZero = CollectHealthMonitor.BuildDailySummary("FCT1", new DateTime(2026, 9, 13), new StatsData(),
-                new List<TopFailItem>(), 100, 0, null, 0, 0, 60);
-            Check(sumZero.YieldPct == 0 && !sumZero.BackupOk,
-                "摘要：当日无数据时良率 0、备份标记失败（不出现 NaN/除零）");
-
-            var sumJson = JsonSerializer.Serialize(FeishuNotifier.BuildDailySummaryCard(sum), relaxed);
-            Check(sumJson.Contains("\"template\":\"blue\""), "摘要卡：header 蓝色");
-            Check(sumJson.Contains("运行摘要"), "摘要卡：标题含「运行摘要」");
-            Check(sumJson.Contains("97.00%"), "摘要卡：良率保留两位小数");
-            Check(sumJson.Contains("KL30_1 ×2（66.7%）"), "摘要卡：Top 失败项带次数与占比");
-            Check(sumJson.Contains("库健康分: 88/100"), "摘要卡：库健康分");
-            Check(sumJson.Contains("每日备份: 成功"), "摘要卡：备份成功状态");
-            Check(sumJson.Contains("重试队列: 4 条"), "摘要卡：重试队列积压");
-            Check(sumJson.Contains("117.7 MB"), "摘要卡：库体积按量级格式化（实得 " +
-                (sumJson.Contains("117.7 MB") ? "117.7 MB" : "非预期") + "）");
-            Check(sumJson.Contains("解析失败: 7 条（近 60 分钟）"), "摘要卡：窗口内解析失败条数");
-
-            var sumNoFail = CollectHealthMonitor.BuildDailySummary("FCT1", new DateTime(2026, 9, 13),
-                new StatsData { Pass = 5 }, new List<TopFailItem>(), 90, 1000, null, 0, 0, 60);
-            Check(JsonSerializer.Serialize(FeishuNotifier.BuildDailySummaryCard(sumNoFail), relaxed)
-                    .Contains("（当日无 FAIL 记录）"),
-                "摘要卡：无 FAIL 时给明确文案（不是空白段）");
-            Check(JsonSerializer.Serialize(FeishuNotifier.BuildDailySummaryCard(sumNoFail), relaxed)
-                    .Contains("每日备份: **未完成**"),
-                "摘要卡：备份缺失时给出警示文案（加粗强调）");
-
-            // —— parse_failure_log 查询（该表此前只进不出，本轮首次加读取入口）——
-            var chDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "test_collect_" + Guid.NewGuid().ToString("N")[..8]);
-            Directory.CreateDirectory(chDir);
-            try
-            {
-                var chDb = new Database(Path.Combine(chDir, "local.db"));
-                chDb.LogParseFailure(@"D:\R\a.xml", "xml_malformed", "xml 解析异常", "FCT1");
-                chDb.LogParseFailure(@"D:\R\b.xml", "xml_malformed", "xml 解析异常", "FCT1");
-                chDb.LogParseFailure(@"D:\R\c.xml", "read_error", "read file failed", "FCT1");
-                chDb.LogParseFailure(@"D:\R\d.xml", "skip", "debug", "FCT1");
-                chDb.LogParseFailure(@"D:\R\e.xml", "skip", "debug", "FCT1");
-
-                var since = CollectHealthMonitor.WindowStart(DateTime.Now, 60);
-                Check(chDb.CountAbnormalParseFailures(since) == 3,
-                    "采集查询：异常计数排除 skip（5 条里只有 3 条算异常）");
-                Check(chDb.CountAbnormalParseFailures(since, "FCT1") == 3, "采集查询：按机台过滤命中");
-                Check(chDb.CountAbnormalParseFailures(since, "FCT9") == 0, "采集查询：按机台过滤不串台");
-
-                var byCode = chDb.FetchParseFailureSummary(since);
-                Check(byCode.Count == 3, $"采集查询：按错误码聚合 3 类（实得 {byCode.Count}）");
-                var malformed = byCode.FirstOrDefault(x => x.ErrorCode == "xml_malformed");
-                Check(malformed != null && malformed.Count == 2, "采集查询：同错误码合并计数（xml_malformed ×2）");
-                Check(byCode[0].Count >= byCode[^1].Count, "采集查询：按条数倒序（最多的排最前）");
-
-                var recent = chDb.FetchRecentParseFailures(10, since);
-                Check(recent.Count == 3, "采集查询：最近失败明细同样排除 skip");
-                Check(recent[0].CreatedAt.CompareTo(recent[^1].CreatedAt) >= 0, "采集查询：明细按时间倒序");
-                Check(chDb.FetchRecentParseFailures(2, since).Count == 2, "采集查询：limit 生效");
-
-                var sinceFuture = DateTime.Now.AddHours(1).ToString("yyyy-MM-dd HH:mm:ss");
-                Check(chDb.CountAbnormalParseFailures(sinceFuture) == 0, "采集查询：窗口外不计入");
-
-                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-            }
-            finally
-            {
-                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-                try { Directory.Delete(chDir, true); } catch { }
-            }
-
-            // —— 采集告警状态序列化往返 ——
-            var cst = new CollectAlertState { Alerting = true, LastPushTs = "2026-09-14 10:00:00", LastReason = "x" };
-            var cstRound = CollectAlertState.FromJson(cst.ToJson());
-            Check(cstRound != null && cstRound!.Alerting && cstRound.LastReason == "x", "采集告警状态：JSON 往返一致");
-            Check(CollectAlertState.FromJson("") == null && CollectAlertState.FromJson("{坏}") == null,
-                "采集告警状态：空/坏 JSON 安全返回 null");
-        }
-
-        // ============ 自学习告警：章节群挂卡 + 正常态偏离卡 ============
-        {
-            Console.WriteLine("\n【自学习告警】群挂去重 / 偏离封顶 / 两张卡内容…");
-
-            var relaxed = new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-
-            // —— 群挂去重：5 分钟一轮巡检，同一群挂不能反复推 ——
-            var gs = new GroupAlertPushState();
-            var gaAll = new List<SectionGroupAlertResult>
-            {
-                new() { Section = "6.1", DistinctSignalCount = 4, SignalNames = new List<string> { "KL30_1", "KL30_2", "KL30_3", "KL30_4" }, RootCauseHint = "治具接触不良" },
-                new() { Section = "7.2", DistinctSignalCount = 3, SignalNames = new List<string> { "X", "Y", "Z" } },
-            };
-            Check(LearnAlertMonitor.SelectFreshAlerts(gs, "2026-09-14", gaAll).Count == 2, "群挂去重：首次评估两个章节都算新");
-            Check(gs.Date == "2026-09-14" && gs.Sections.Count == 2, "群挂去重：章节已记入当日状态");
-            Check(LearnAlertMonitor.SelectFreshAlerts(gs, "2026-09-14", gaAll).Count == 0,
-                "群挂去重：同一天重复评估不再推（关键——巡检每 5 分钟一次）");
-            Check(LearnAlertMonitor.SelectFreshAlerts(gs, "2026-09-15", gaAll).Count == 2 && gs.Sections.Count == 2,
-                "群挂去重：跨天自动重置额度");
-
-            var gsCase = new GroupAlertPushState { Date = "d", Sections = new List<string> { "AbC" } };
-            Check(LearnAlertMonitor.SelectFreshAlerts(gsCase, "d",
-                    new List<SectionGroupAlertResult> { new() { Section = "abc" } }).Count == 0,
-                "群挂去重：章节名比较大小写不敏感");
-            Check(LearnAlertMonitor.SelectFreshAlerts(new GroupAlertPushState(), "d",
-                    new List<SectionGroupAlertResult> { new() { Section = "6.1" } }).Count == 1,
-                "群挂去重：新章节照常放行");
-            Check(LearnAlertMonitor.SelectFreshAlerts(null!, "d", gaAll).Count == 0, "群挂去重：null 状态安全返回空");
-
-            // —— 偏离封顶 ——
-            var ds = new DeviationPushState();
-            Check(LearnAlertMonitor.TryReserveDeviationPush(ds, "2026-09-14", 3), "偏离封顶：第 1 条占额度成功");
-            Check(LearnAlertMonitor.TryReserveDeviationPush(ds, "2026-09-14", 3), "偏离封顶：第 2 条占额度成功");
-            Check(LearnAlertMonitor.TryReserveDeviationPush(ds, "2026-09-14", 3), "偏离封顶：第 3 条占额度成功");
-            Check(!LearnAlertMonitor.TryReserveDeviationPush(ds, "2026-09-14", 3), "偏离封顶：达上限后拒绝");
-            Check(ds.Count == 3, "偏离封顶：被拒时计数不增长（否则会被后续请求连带压死）");
-            Check(LearnAlertMonitor.TryReserveDeviationPush(ds, "2026-09-15", 3), "偏离封顶：跨天重置额度");
-
-            var dsZero = new DeviationPushState();
-            Check(LearnAlertMonitor.TryReserveDeviationPush(dsZero, "d", 0) && dsZero.Count == 1,
-                "偏离封顶：上限非法(0) 按 1 兜底，仍允许推 1 条");
-            Check(!LearnAlertMonitor.TryReserveDeviationPush(dsZero, "d", 0), "偏离封顶：兜底上限下第 2 条被拒");
-
-            // —— 偏离载荷组装（DetailJson 损坏只损失明细，不影响主信息）——
-            var devEv = new DeviationEvent
-            {
-                Ts = "2026-09-14 10:20:30",
-                Model = "E3002781",
-                Source = NormalModelStore.SourceMeasurement,
-                SignalCount = 3,
-                TopSignal = "KL30_1",
-                TopScore = 96,
-                DetailJson = "[{\"signal_key\":\"KL30_1\",\"score\":96,\"value\":3.52,\"mean\":3.3,\"sigma\":0.05},"
-                            + "{\"signal_key\":\"V_5V\",\"score\":91,\"value\":5.4,\"mean\":5.0,\"sigma\":0.1}]",
-            };
-            var dp = DeviationAlertPayload.FromEvent(devEv, "FCT1");
-            Check(dp.StationId == "FCT1" && dp.TopSignal == "KL30_1" && Math.Abs(dp.TopScore - 96) < 0.01,
-                "偏离载荷：事件本体字段映射");
-            Check(dp.Top.Count == 2 && dp.Top[0].Key == "KL30_1" && dp.Top[1].Key == "V_5V", "偏离载荷：明细按分数倒序");
-            Check(dp.SourceZh == "测量值", "偏离载荷：来源代号转中文");
-            Check(DeviationAlertPayload.FromEvent(devEv, "").StationId == "未知机台", "偏离载荷：无机台号回落占位");
-            Check(DeviationAlertPayload.FromEvent(devEv, "FCT1", 1).Top.Count == 1, "偏离载荷：topN 生效");
-
-            var dpBad = DeviationAlertPayload.FromEvent(
-                new DeviationEvent { TopSignal = "X", TopScore = 90, DetailJson = "{不是数组" }, "FCT1");
-            Check(dpBad.Top.Count == 0 && dpBad.TopSignal == "X", "偏离载荷：DetailJson 损坏不抛异常（最高分信号仍在）");
-            Check(DeviationAlertPayload.FromEvent(new DeviationEvent { TopSignal = "Y", DetailJson = "" }, "FCT1").Top.Count == 0,
-                "偏离载荷：无明细时 Top 为空列表");
-
-            // —— 章节群挂卡 ——
-            var gaJson = JsonSerializer.Serialize(
-                FeishuNotifier.BuildGroupAlertCard("FCT1", "2026-09-14", gaAll.Take(1).ToList(), 3), relaxed);
-            Check(gaJson.Contains("\"template\":\"orange\""), "群挂卡：header 橙色");
-            Check(gaJson.Contains("章节群挂告警 ×1"), "群挂卡：标题带命中章节数");
-            Check(gaJson.Contains("§6.1 · 4 个不同信号"), "群挂卡：章节与不同信号数");
-            Check(gaJson.Contains("KL30_1") && gaJson.Contains("KL30_4"), "群挂卡：列出信号名");
-            Check(gaJson.Contains("根因指向：治具接触不良"), "群挂卡：带根因指向");
-            Check(gaJson.Contains("≥3 个不同信号"), "群挂卡：标注判定阈值");
-            Check(gaJson.Contains("系统性原因"), "群挂卡：页脚给出排查方向");
-
-            var manySec = Enumerable.Range(0, 6)
-                .Select(i => new SectionGroupAlertResult { Section = $"S{i}", DistinctSignalCount = 3, SignalNames = new List<string> { "a" } })
-                .ToList();
-            Check(JsonSerializer.Serialize(FeishuNotifier.BuildGroupAlertCard("FCT1", "d", manySec, 3), relaxed)
-                    .Contains("另有 1 个章节未列出"),
-                "群挂卡：章节超 5 个时截断提示");
-
-            var manySig = new List<SectionGroupAlertResult>
-            {
-                new() { Section = "S", DistinctSignalCount = 12, SignalNames = Enumerable.Range(0, 12).Select(i => $"sig{i}").ToList() },
-            };
-            Check(JsonSerializer.Serialize(FeishuNotifier.BuildGroupAlertCard("FCT1", "d", manySig, 3), relaxed)
-                    .Contains("另有 2 个信号未列出"),
-                "群挂卡：单章节信号超 10 个时截断提示");
-
-            // —— 正常态偏离卡 ——
-            var dpJson = JsonSerializer.Serialize(FeishuNotifier.BuildDeviationAlertCard(dp), relaxed);
-            Check(dpJson.Contains("\"template\":\"yellow\""), "偏离卡：header 黄色（预警而非故障，与 FAIL 红区分）");
-            Check(dpJson.Contains("正常态偏离告警"), "偏离卡：标题含「正常态偏离告警」");
-            Check(dpJson.Contains("KL30_1") && dpJson.Contains("分 96"), "偏离卡：只突出最高分信号和分数");
-            Check(dpJson.Contains("实测 3.52，正常 3.3±0.05"), "偏离卡：最高分那条带实测和正常均值±σ");
-            Check(dpJson.Contains("另有 2 个信号越线"), "偏离卡：其余信号只报个数");
-            Check(!dpJson.Contains("偏离明细") && !dpJson.Contains("V_5V"), "偏离卡：不再逐条列出其余信号");
-            var oneJson = JsonSerializer.Serialize(FeishuNotifier.BuildDeviationAlertCard(new DeviationAlertPayload
-            {
-                StationId = "FCT1", Model = "M", TopSignal = "KL30", TopScore = 90, SignalCount = 1,
-                Ts = "2026-09-14 10:20:30",
-            }), relaxed);
-            Check(!oneJson.Contains("另有") && oneJson.Contains("PASS，偏离已学正常值"),
-                "偏离卡：只有一个信号时不写「另有」，页脚点明仍是 PASS");
-
-            // —— 状态序列化 ——
-            Check(GroupAlertPushState.FromJson("") == null && GroupAlertPushState.FromJson("{坏") == null,
-                "群挂状态：空 / 坏 JSON 安全返回 null");
-            var gRound = GroupAlertPushState.FromJson(
-                new GroupAlertPushState { Date = "d", Sections = new List<string> { "a" } }.ToJson());
-            Check(gRound != null && gRound!.Date == "d" && gRound.Sections.Count == 1, "群挂状态：JSON 往返一致");
-            Check(DeviationPushState.FromJson("{坏") == null, "偏离状态：坏 JSON 安全返回 null");
-            var dRound = DeviationPushState.FromJson(new DeviationPushState { Date = "d", Count = 4 }.ToJson());
-            Check(dRound != null && dRound!.Count == 4, "偏离状态：JSON 往返一致");
-
-            // —— 配置默认值 ——
-            var learnCfgDef = new AppConfig();
-            Check(learnCfgDef.FeishuGroupAlertEnabled && learnCfgDef.FeishuDeviationAlertEnabled
-                  && learnCfgDef.FeishuDeviationMinScore == 90 && learnCfgDef.FeishuDeviationMaxPerDay == 5,
-                "配置：feishu_group_alert / feishu_deviation_* 默认 开 / 开 / 90 / 5");
-        }
-
-        // ============ 运维告警：存储健康卡 + 待办超期卡 ============
-        {
-            Console.WriteLine("\n【运维告警】严重度门槛 / 超期筛选 / 两张卡内容…");
+            Console.WriteLine("\n【运维告警】严重度门槛 / 超期筛选 / 超期卡内容…");
 
             var relaxed = new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -3137,27 +2839,6 @@ Argus 统一发布包  v{newer}
             Check(!OpsAlertMonitor.DayAllows("2026-09-14", "2026-09-14"), "按天去重：当天已推 → 拦下");
             Check(OpsAlertMonitor.DayAllows("2026-09-13", "2026-09-14"), "按天去重：跨天 → 放行");
 
-            // —— 存储健康卡 ——
-            var sp = new StorageAlertPayload
-            {
-                StationId = "FCT1",
-                Score = 42,
-                Threshold = 60,
-                FileBytes = 2147483648,
-                WalBytes = 1048576,
-                BloatRatio = 0.35,
-                Issues = new List<string> { "库空洞率 35% 偏高", "WAL 未合并" },
-                PlannedActions = new List<string> { "执行 VACUUM 回收磁盘" },
-            };
-            var spJson = JsonSerializer.Serialize(FeishuNotifier.BuildStorageAlertCard(sp), relaxed);
-            Check(spJson.Contains("\"template\":\"orange\""), "存储卡：header 橙色");
-            Check(spJson.Contains("存储健康告警（42/100）"), "存储卡：标题带健康分");
-            Check(spJson.Contains("42/100（阈值 60）"), "存储卡：健康分与阈值并列");
-            Check(spJson.Contains("2.00 GB") && spJson.Contains("1.0 MB"), "存储卡：库体积/WAL 按量级格式化");
-            Check(spJson.Contains("35.0%"), "存储卡：空洞率百分比");
-            Check(spJson.Contains("库空洞率 35% 偏高") && spJson.Contains("WAL 未合并"), "存储卡：列出问题");
-            Check(spJson.Contains("执行 VACUUM 回收磁盘"), "存储卡：列出建议动作");
-
             // —— 待办超期卡 ——
             var tp = new TodoOverduePayload
             {
@@ -3190,25 +2871,23 @@ Argus 统一发布包  v{newer}
 
             // —— 配置键 ——
             var opsCfgDef = new AppConfig();
-            Check(opsCfgDef.FeishuStorageAlertEnabled && opsCfgDef.FeishuStorageAlertScore == 60
-                  && opsCfgDef.FeishuTodoOverdueEnabled && opsCfgDef.FeishuTodoOverdueDays == 3
+            Check(opsCfgDef.FeishuTodoOverdueEnabled && opsCfgDef.FeishuTodoOverdueDays == 3
                   && opsCfgDef.FeishuTodoOverdueMinSeverity == "critical",
-                "配置：feishu_storage_alert_* / feishu_todo_overdue_* 默认 开 / 60 / 开 / 3 / critical");
+                "配置：feishu_todo_overdue_* 默认 开 / 3 / critical");
 
             var cfgFileO = Path.Combine(AppConfig.BaseDir, "config.json");
             var backupO = File.Exists(cfgFileO) ? File.ReadAllText(cfgFileO) : null;
             try
             {
-                File.WriteAllText(cfgFileO, "{\"feishu_todo_overdue_min_severity\":\"bogus\",\"feishu_storage_alert_score\":150}");
+                File.WriteAllText(cfgFileO, "{\"feishu_todo_overdue_min_severity\":\"bogus\",\"feishu_todo_overdue_days\":0}");
                 var lo = AppConfig.Load();
-                Check(lo.FeishuTodoOverdueMinSeverity == "critical" && lo.FeishuStorageAlertScore == 60,
-                    "配置：非法严重度 / 越界分数回落默认");
+                Check(lo.FeishuTodoOverdueMinSeverity == "critical" && lo.FeishuTodoOverdueDays == 3,
+                    "配置：非法严重度 / 非法天数回落默认");
 
-                File.WriteAllText(cfgFileO, "{\"feishu_todo_overdue_min_severity\":\"major\",\"feishu_storage_alert_score\":75,\"feishu_todo_overdue_days\":10}");
+                File.WriteAllText(cfgFileO, "{\"feishu_todo_overdue_min_severity\":\"major\",\"feishu_todo_overdue_days\":10}");
                 var lo2 = AppConfig.Load();
-                Check(lo2.FeishuTodoOverdueMinSeverity == "major" && lo2.FeishuStorageAlertScore == 75
-                      && lo2.FeishuTodoOverdueDays == 10,
-                    "配置：feishu_storage_alert_score / feishu_todo_overdue_* Load 生效");
+                Check(lo2.FeishuTodoOverdueMinSeverity == "major" && lo2.FeishuTodoOverdueDays == 10,
+                    "配置：feishu_todo_overdue_* Load 生效");
             }
             finally
             {
@@ -4906,24 +4585,24 @@ Argus 统一发布包  v{newer}
         {
             AppState.StationId = "";
             var emptyCfg = new AppConfig { StationId = "" };
-            Check(LearnAlertMonitor.StationLabel("FCT6", emptyCfg) == "FCT6",
-                "偏离卡机台：用这份记录上的机台，不看空的 station_id");
-            Check(LearnAlertMonitor.StationLabel("UNKNOWN", emptyCfg) == "未知机台",
-                "偏离卡机台：UNKNOWN 不当成机台号");
-            Check(LearnAlertMonitor.StationLabel("  ", new AppConfig { StationId = "FCT1" }) == "FCT1",
-                "偏离卡机台：记录没有时机台用配置");
+            Check(DeviationScorer.StationLabel("FCT6", emptyCfg) == "FCT6",
+                "偏离事件机台：用这份记录上的机台，不看空的 station_id");
+            Check(DeviationScorer.StationLabel("UNKNOWN", emptyCfg) == "未知机台",
+                "偏离事件机台：UNKNOWN 不当成机台号");
+            Check(DeviationScorer.StationLabel("  ", new AppConfig { StationId = "FCT1" }) == "FCT1",
+                "偏离事件机台：记录没有时机台用配置");
             AppState.StationId = "FCT2";
-            Check(LearnAlertMonitor.StationLabel("UNKNOWN", emptyCfg) == "FCT2",
-                "偏离卡机台：记录没有时用进程已识别的机台");
-            Check(LearnAlertMonitor.StationLabel("FCT6", new AppConfig { StationId = "FCT1" }) == "FCT6",
-                "偏离卡机台：这份记录的机台盖过配置和进程识别");
+            Check(DeviationScorer.StationLabel("UNKNOWN", emptyCfg) == "FCT2",
+                "偏离事件机台：记录没有时用进程已识别的机台");
+            Check(DeviationScorer.StationLabel("FCT6", new AppConfig { StationId = "FCT1" }) == "FCT6",
+                "偏离事件机台：这份记录的机台盖过配置和进程识别");
 
             AppState.StationId = "";
             var stationCfg = new AppConfig
             {
                 LearnNormalEnabled = true, LearnNormalVoteSignals = 3, LearnNormalEventScore = 75,
                 LearnNormalMaxEventsPerDay = 10, LearnNormalStaleDays = 3650,
-                StationId = "", FeishuDeviationAlertEnabled = false,
+                StationId = "",
             };
             var staRec = new TestRecord
             {
@@ -5555,14 +5234,21 @@ Argus 统一发布包  v{newer}
             try { Directory.Delete(dir, true); } catch { }
         }
 
-        // E1：dotnet 宿主启动（随包 启动.bat）时重启命令必须带上 Argus.dll
+        // E1：热升级重启链（门禁加固后）——dotnet 宿主改经 启动.bat；旧 PID 经 marker 文件交接
         {
-            var (exeFile, exeArgs) = UpdateChecker.RestartCommand("--post-update", @"C:\Argus\Argus.exe");
-            Check(exeFile == @"C:\Argus\Argus.exe" && exeArgs == "--post-update",
-                  "E1：exe 直接启动时重启参数不变");
-            var (dotFile, dotArgs) = UpdateChecker.RestartCommand("--post-update", @"C:\Program Files\dotnet\dotnet.exe");
-            Check(dotFile.EndsWith("dotnet.exe") && dotArgs.Contains("Argus.dll") && dotArgs.Contains("--post-update"),
-                  $"E1：dotnet 宿主启动时重启命令补上 Argus.dll（{dotArgs}）");
+            Check(UpdateChecker.RestartTargetPath(@"C:\Argus\Argus.exe") == @"C:\Argus\Argus.exe",
+                  "E1：exe 直接启动时重启目标不变");
+            Check(UpdateChecker.RestartTargetPath(@"C:\Program Files\dotnet\dotnet.exe").EndsWith("启动.bat"),
+                  "E1：dotnet 宿主启动（随包 启动.bat）时改经 启动.bat 重启（间接补上 Argus.dll）");
+
+            var e1Dir = Path.Combine(work, "e1_" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(e1Dir);
+            UpdateChecker.WriteRestartMarker(42, 3, e1Dir);
+            var mk = UpdateChecker.ReadRestartMarker(e1Dir);
+            Check(mk != null && mk!.Pid == 42 && mk.Seconds == 3, "E1：重启 marker 写读往返（旧 PID/秒数）");
+            UpdateChecker.DeleteRestartMarker(e1Dir);
+            Check(UpdateChecker.ReadRestartMarker(e1Dir) == null, "E1：marker 消费后删除（新实例只等一次）");
+            Check(UpdateChecker.ReadRestartMarker(e1Dir) == null, "E1：marker 不存在/损坏时安全返回 null");
         }
 
         // B2：CompactStorage 保留期钳制与配置上限对齐（365），不再按 180 口径多删
@@ -6602,21 +6288,15 @@ Argus 统一发布包  v{newer}
             var failCard = typeof(FeishuNotifier).GetMethod("BuildFailCard", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
                 .Invoke(null, new object[] { fail })!;
             Expect(failCard, "img_nio", "FAIL 单条卡：红未单配走 NIO");
-            Expect(FeishuNotifier.BuildCollectAlertCard(new CollectAlertPayload { StationId = "FCT1" }), "img_orange", "采集异常卡：用橙图");
-            Expect(FeishuNotifier.BuildGroupAlertCard("FCT1", "2026-09-14", new List<SectionGroupAlertResult>(), 3), "img_orange", "章节群挂卡：用橙图");
-            Expect(FeishuNotifier.BuildStorageAlertCard(new StorageAlertPayload { StationId = "FCT1" }), "img_orange", "存储健康卡：用橙图");
             Expect(FeishuNotifier.BuildTodoOverdueCard(new TodoOverduePayload { StationId = "FCT1" }), "img_orange", "待办超期卡：用橙图");
-            Expect(FeishuNotifier.BuildCollectRecoverCard("FCT1", "此前", 0), "img_green", "采集恢复卡：用绿图");
-            Expect(FeishuNotifier.BuildDailySummaryCard(new DailySummaryPayload { StationId = "FCT1", Date = "2026-09-14" }), "img_blue", "运行摘要卡：用蓝图");
             var statusCard = typeof(FeishuNotifier).GetMethod("BuildStatusChangeCard", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
                 .Invoke(null, new object[] { new MaintenanceRecord { StationId = "FCT1", FailItem = "KL30" }, "", "open" })!;
             Expect(statusCard, "img_blue", "待办状态变更卡：用蓝图");
-            Expect(FeishuNotifier.BuildDeviationAlertCard(new DeviationAlertPayload { StationId = "FCT1", TopSignal = "KL30" }), "img_yellow", "偏离卡：用黄图");
 
             inst.FeishuBannerImgKeyOrange = "";
-            var fallen = JsonOf(FeishuNotifier.BuildCollectAlertCard(new CollectAlertPayload { StationId = "FCT1" }));
+            var fallen = JsonOf(FeishuNotifier.BuildTodoOverdueCard(new TodoOverduePayload { StationId = "FCT1" }));
             Check(fallen.Contains("\"img_key\":\"img_nio\"") && !fallen.Contains("img_orange"),
-                "采集异常卡：橙键清空后回退 NIO");
+                "待办超期卡：橙键清空后回退 NIO");
 
             inst.FeishuBannerImgKey = "";
             var bare = JsonOf(FeishuNotifier.BuildFailBatchCard(new[] { fail }, 60));

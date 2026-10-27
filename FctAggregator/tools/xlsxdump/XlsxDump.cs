@@ -16,6 +16,12 @@ public static class XlsxDump
 
         string results = Path.Combine(fx, "Results");
         string tdms = Path.Combine(fx, "TDMS Log");
+        // 门禁加固：CLI 传来的 fixture 子目录在进入扫描/导出前显式校验存在性
+        if (!Directory.Exists(results))
+        {
+            Console.Error.WriteLine($"fixture 下不存在 Results 目录: {results}");
+            return 2;
+        }
         var start = new DateTime(2026, 07, 01);
         var end = new DateTime(2026, 07, 31);
 
