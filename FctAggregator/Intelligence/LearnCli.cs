@@ -31,12 +31,9 @@ public static class LearnCli
                 return rp.Pass ? 0 : 2;
             }
 
-            var sid = cfg.StationId;
-            if (string.IsNullOrEmpty(sid))
-            {
-                try { sid = StationDetector.DetectStation() ?? ""; } catch { }
-            }
-            var dbFile = dbPathOverride ?? Path.Combine(AppConfig.BaseDir, "data", $"{(string.IsNullOrEmpty(sid) ? "fct" : sid)}.db");
+            var sid = "";
+            try { sid = AutoDetect.ResolveStationFor(cfg).Value; } catch { }
+            var dbFile = dbPathOverride ?? AutoDetect.DbFileFor(Path.Combine(AppConfig.BaseDir, "data"), sid);
             if (!File.Exists(dbFile))
             {
                 Console.WriteLine($"本机库不存在: {dbFile}（可用 --synthetic 跑合成回放）");
@@ -56,12 +53,9 @@ public static class LearnCli
             return 0;
         }
 
-        var sid2 = cfg.StationId;
-        if (string.IsNullOrEmpty(sid2))
-        {
-            try { sid2 = StationDetector.DetectStation() ?? ""; } catch { }
-        }
-        var dbFile2 = dbPathOverride ?? Path.Combine(AppConfig.BaseDir, "data", $"{(string.IsNullOrEmpty(sid2) ? "fct" : sid2)}.db");
+        var sid2 = "";
+        try { sid2 = AutoDetect.ResolveStationFor(cfg).Value; } catch { }
+        var dbFile2 = dbPathOverride ?? AutoDetect.DbFileFor(Path.Combine(AppConfig.BaseDir, "data"), sid2);
         if (!File.Exists(dbFile2))
         {
             Console.WriteLine($"本机库不存在: {dbFile2}");

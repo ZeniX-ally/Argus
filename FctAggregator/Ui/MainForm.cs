@@ -650,9 +650,15 @@ public class MainForm : AppForm
     private void UpdateStatusBar()
     {
         var s = AppState.Snapshot();
-        var db = Path.Combine("data", $"{(string.IsNullOrEmpty(s.StationId) ? "fct" : s.StationId)}.db");
-        var left = $"结果目录: {_cfg.ResultsRoot}     库: {db}     待办 {_pendingTodo} 条     未完成维修 {_openMaint} 条";
-        if (s.Status == "error") left = "⚠ 结果目录不存在，数据采集未运行！  " + left;
+        var db = Path.Combine("data", Path.GetFileName(_engine.Db.DbPath));
+        // 显示实际采集的目录；来自自动识别时标注，方便现场一眼看出「没按配置走」
+        var rootNow = _engine.ResultsRoot;
+        var rootDet = AutoDetect.Get(AutoDetect.KeyResultsRoot);
+        var rootText = rootNow.Length > 0
+            ? rootNow + (rootDet != null && rootDet.Found && rootDet.Source != AutoDetect.SrcConfig ? $"（自动识别）" : "")
+            : _cfg.ResultsRoot;
+        var left = $"结果目录: {rootText}     库: {db}     待办 {_pendingTodo} 条     未完成维修 {_openMaint} 条";
+        if (s.Status == "error") left = "⚠ 结果目录未找到，采集未开始，每 30 秒自动重探  " + left;
         if (_statusLeft.Text != left) _statusLeft.Text = left;
         var right = $"v{AppVersion}     更新于 {DateTime.Now:HH:mm}     Ctrl+1~6 切页 / 7 TDMS / R 刷新";
         if (_statusRight.Text != right) _statusRight.Text = right;

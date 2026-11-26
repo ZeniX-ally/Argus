@@ -212,6 +212,8 @@ public static class Logger
             sb.AppendLine($"station_id={c.StationId}");
             sb.AppendLine($"log_level={c.LogLevel}");
             sb.AppendLine($"results_root={c.ResultsRoot}");
+            foreach (var d in AutoDetect.Snapshot())
+                sb.AppendLine($"detected.{d.Key}={d.Value} [{d.Source}] {d.Evidence}");
             sb.AppendLine($"learn_normal_enabled={c.LearnNormalEnabled}");
             sb.AppendLine($"analyze_tdms_enabled={c.AnalyzeTdmsEnabled}");
             sb.AppendLine($"analyze_collect_pass={c.AnalyzeCollectPass}");

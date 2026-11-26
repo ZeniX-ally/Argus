@@ -47,7 +47,10 @@ public static class FctProgramBackup
             return result;
         }
 
-        var source = Path.GetFullPath(cfg.FctProgramSourceRoot.TrimEnd('\\', '/'));
+        // 自动感知：配置的 FTS 目录不存在时按 FCT.ini 实际位置反推（C:\FTS\Apps\...\FCT.ini → C:\FTS）
+        var srcDet = AutoDetect.ResolveFtsRoot(cfg.FctProgramSourceRoot, FctIni.AutoFindIni());
+        if (srcDet.Found && srcDet.Source != AutoDetect.SrcConfig) Logger.Info($"[FTS备份][感知] {srcDet.Describe()}");
+        var source = Path.GetFullPath((srcDet.Found ? srcDet.Value : cfg.FctProgramSourceRoot).TrimEnd('\\', '/'));
         var destDir = Path.GetFullPath(cfg.FctProgramBackupDir.TrimEnd('\\', '/'));
 
         if (!Directory.Exists(source))

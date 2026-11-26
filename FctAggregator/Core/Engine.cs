@@ -53,12 +53,12 @@ public class Engine
     {
         _cfg = cfg;
 
-        var sid = cfg.StationId;
-        if (string.IsNullOrEmpty(sid))
-        {
-            sid = StationDetector.DetectStation() ?? "";
-            if (!string.IsNullOrEmpty(sid)) Logger.Info($"IP 识别机台号: {sid}");
-        }
+        // 自动感知：机台号 配置 → IP 表 → 结果文件名投票（AutoDetect）。识别结果只在运行期用，不回写 config。
+        var stationDet = AutoDetect.ResolveStation(cfg.StationId, StationDetector.DetectStation,
+            () => AutoDetect.ResolveResultsRoot(cfg.ResultsRoot).Value);
+        AutoDetect.Publish(stationDet);
+        var sid = stationDet.Value;
+        if (stationDet.Source != AutoDetect.SrcConfig) Logger.Info($"[感知] {stationDet.Describe()}");
         _stationId = sid;
 
         // 审计修复：把（可能来自 IP 识别的）机台号注入解析器注册表。Program.cs 初始化注册表时只有
@@ -69,7 +69,7 @@ public class Engine
         var dataDir = Path.Combine(AppConfig.BaseDir, "data");
         Directory.CreateDirectory(dataDir);
         _retryQueueFile = Path.Combine(dataDir, "retry_queue.json");
-        var dbFile = Path.Combine(dataDir, $"{(string.IsNullOrEmpty(sid) ? "fct" : sid)}.db");
+        var dbFile = AutoDetect.DbFileFor(dataDir, sid);
         _db = new Database(dbFile);
         _maintenance = DbMaintenance.StartFor(cfg, _db);
         _failBatcher = new FeishuFailBatcher(cfg, _db);
@@ -96,7 +96,18 @@ public class Engine
         }
         catch { }
         Logger.Info($"Webhook: {(AppState.WebhookConfigured ? "已配置" : "未配置")}");
-        Logger.Info($"FCT.ini: {FctIni.AutoFindIni() ?? "未找到(设备状态页将显示诊断)"} | config={cfg.FctIniPath}");
+        var iniFound = FctIni.AutoFindIni();
+        Logger.Info($"FCT.ini: {iniFound ?? "未找到(设备状态页将显示诊断)"} | config={cfg.FctIniPath}");
+        try
+        {
+            var tdmsDet = AutoDetect.ResolveTdmsRoot(cfg.TdmsRoot);
+            AutoDetect.Publish(tdmsDet);
+            Logger.Info($"[感知] {tdmsDet.Describe()}");
+            var ftsDet = AutoDetect.ResolveFtsRoot(cfg.FctProgramSourceRoot, iniFound);
+            AutoDetect.Publish(ftsDet);
+            Logger.Info($"[感知] {ftsDet.Describe()}");
+        }
+        catch (Exception ex) { Logger.Warning($"[感知] TDMS/FTS 目录识别异常: {ex.Message}"); }
         Logger.Info($"程序目录(BaseDir): {AppConfig.BaseDir}");
 
         _db.MaintenanceStatusChanged += (rec, from, to) =>
@@ -118,16 +129,55 @@ public class Engine
         // （无任何日志），那批待重试路径就此漏采（skip_historical_scan=true 时永不补回）。
         LoadRetryQueue();
 
-        var root = _cfg.ResultsRoot;
-        if (!Directory.Exists(root))
+        var rootDet = AutoDetect.ResolveResultsRoot(_cfg.ResultsRoot);
+        AutoDetect.Publish(rootDet);
+        if (!rootDet.Found)
         {
-            Logger.Error($"结果目录不存在: {root}，请检查 config.json");
-            Logger.Error("⚠ 数据采集无法开始！请创建目录后重启");
+            // 自动感知：目录不存在不再「停摆等重启」——每 30 秒重探一次（配置热改或目录后建都能接上）
+            Logger.Error($"[感知] {rootDet.Describe()}");
+            Logger.Error($"⚠ 数据采集暂未开始，每 {RootProbeSeconds} 秒自动重探结果目录（无需重启）");
             AppState.SetStatus("error");
             _initialScanComplete = true;
             StartAutoBackfillSn(); // 无扫描可做，仍触发一次 SN 补账（幂等）
+            _rootProbeTimer = new System.Threading.Timer(_ => ProbeResultsRoot(), null,
+                TimeSpan.FromSeconds(RootProbeSeconds), TimeSpan.FromSeconds(RootProbeSeconds));
             return;
         }
+        if (rootDet.Source != AutoDetect.SrcConfig) Logger.Warning($"[感知] {rootDet.Describe()}");
+        StartCollecting(rootDet.Value);
+    }
+
+    private const int RootProbeSeconds = 30;
+    private System.Threading.Timer? _rootProbeTimer;
+    private int _collectStarted; // 0/1：StartCollecting 只跑一次（启动直达与延迟重探互斥）
+
+    /// <summary>结果目录重探：找到就停掉定时器并开始采集。</summary>
+    private void ProbeResultsRoot()
+    {
+        try
+        {
+            if (_cts.IsCancellationRequested || Volatile.Read(ref _collectStarted) != 0) return;
+            var det = AutoDetect.ResolveResultsRoot(_cfg.ResultsRoot);
+            AutoDetect.Publish(det);
+            if (!det.Found) return;
+            try { _rootProbeTimer?.Dispose(); } catch { }
+            Logger.Info($"[感知] 结果目录已出现，开始采集：{det.Describe()}");
+            // 重探成功后走完整启动扫描：这期间 FAIL 不推送，扫描完成再放行（与正常启动同口径，防历史 FAIL 刷屏）
+            _initialScanComplete = false;
+            AppState.HistoricalScanComplete = false;
+            StartCollecting(det.Value);
+        }
+        catch (Exception ex) { Logger.Warning($"[感知] 结果目录重探异常: {ex.Message}"); }
+    }
+
+    /// <summary>当前实际采集的结果目录（可能来自自动识别；未开始采集时为空）。</summary>
+    public string ResultsRoot => Volatile.Read(ref _resultsRoot);
+    private string _resultsRoot = "";
+
+    private void StartCollecting(string root)
+    {
+        if (Interlocked.Exchange(ref _collectStarted, 1) != 0) return;
+        Volatile.Write(ref _resultsRoot, root);
 
         var models = DiscoverModels(root);
         AppState.ModelsCount = models.Count;
@@ -224,6 +274,7 @@ public class Engine
         try { _retryThread?.Interrupt(); } catch { }
         try { _retryThread?.Join(3000); } catch { }
         try { _modelRescanTimer?.Dispose(); } catch { }
+        try { _rootProbeTimer?.Dispose(); } catch { }
         // 审计：_watchers 的写受 _watcherLock 保护，这里原来无锁遍历 + Clear，
         // 与 RescanModels（5 分钟周期）并发时 foreach 会抛 InvalidOperationException 逃出 Stop→Program.Main；
         // 且 Clear 之后新加的 watcher 永不释放（句柄泄漏且仍向已停止的引擎投递事件）。
@@ -393,7 +444,7 @@ public class Engine
             TryPushFailAlert(rec, allowDuringScan: true);
     }
 
-    private void RefreshStats() => AppState.RefreshStats(_db, _stationId, _cfg.ResultsRoot);
+    private void RefreshStats() => AppState.RefreshStats(_db, _stationId, ResultsRoot);
 
     /// <summary>审计 A2：入库热路径统计刷新节流（10s 一次）。RefreshStats 实际**只做库内聚合**——AppState.RefreshStats 会丢弃传进来的
     /// resultsRoot 参数，不枚举磁盘；但一次要跑 6 条聚合 SQL，其中 FetchGlobalStats 是无日期条件的整表 COUNT，产量大时仍有开销。
@@ -454,7 +505,7 @@ public class Engine
     {
         try
         {
-            var root = _cfg.ResultsRoot;
+            var root = ResultsRoot;
             if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return;
             var models = DiscoverModels(root);
             AppState.ModelsCount = models.Count;

@@ -43,6 +43,8 @@ class SelfTest
         // 必须在创建任何窗口之前调用，否则 SetHighDpiMode 会抛 InvalidOperationException
         ApplicationConfiguration.Initialize();
         Console.WriteLine($"DPI 感知: {Application.HighDpiMode}");
+        // 自动感知的磁盘扫描在自检里关掉：开发机上的真实 D:\Results 不能被「results_root 不存在」类断言意外扫到
+        AutoDetect.DriveRootsProvider = () => Array.Empty<string>();
 
         var work = Path.Combine(Path.GetTempPath(), "fct_agg_" + Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(work);
@@ -395,7 +397,10 @@ class SelfTest
                   "旧 investigating 记录仍在库中, 归一化到「待办」列");
             Check(ld.ListMaintenance("resolved", 50).Any(m => m.FailItem == "旧版已关闭项"),
                   "旧 closed 记录迁移到「已完成」列");
-            var createdLegacy = ld.SyncTodoItems(90);
+            // 时间炸弹修复：旧库 fixture 写死 2026-08-01，原用固定 90 天窗口——2026-10-30 之后整组扫不到、
+            // 后面 legacyView.First() 直接抛异常打死整个自检。窗口改为随今天覆盖到 fixture 日期。
+            var legacyWindow = Math.Max(90, (DateTime.Today - new DateTime(2026, 8, 1)).Days + 30);
+            var createdLegacy = ld.SyncTodoItems(legacyWindow);
             Check(createdLegacy >= 2, $"旧库历史不良可登记待办（新登记 {createdLegacy} 条）");
             var legacyView = ld.ListTodoView();
             Check(legacyView.Any(x => x.Title == "5V_Rail"), "旧库 5V_Rail 进待办列");
@@ -1321,6 +1326,9 @@ class SelfTest
         RunRepeatFailTests(work);
 
         RunBannerColorTests();
+
+        Console.WriteLine("\n【v3.59.0 自动感知】结果目录 / 机台号 / 库文件 / TDMS / FTS 目录");
+        RunAutoDetectTests(work);
 
         Console.WriteLine(_fail == 0 ? "\n==== 全部通过 ====" : $"\n==== {_fail} 项失败 ====");
         return _fail == 0 ? 0 : 1;
@@ -6311,5 +6319,144 @@ Argus 统一发布包  v{newer}
             inst.FeishuBannerImgKeyGreen = savedGreen;
             inst.FeishuBannerImgKeyYellow = savedYellow;
         }
+    }
+
+    static void RunAutoDetectTests(string work)
+    {
+        var baseDir = Path.Combine(work, "autodetect");
+        var driveA = Path.Combine(baseDir, "A");
+        var driveB = Path.Combine(baseDir, "B");
+        Directory.CreateDirectory(driveA);
+        Directory.CreateDirectory(driveB);
+
+        static void Xml(string root, string cat, string model, string date, string name)
+        {
+            var d = Path.Combine(root, cat, model, date);
+            Directory.CreateDirectory(d);
+            File.WriteAllText(Path.Combine(d, name), "<x/>");
+        }
+
+        // ── 自检本身的护栏：全局磁盘扫描已关，缺目录只会如实报未识别 ──
+        var none = AutoDetect.ResolveResultsRoot(Path.Combine(work, "no_such_results"));
+        Check(!none.Found && none.Source == AutoDetect.SrcNone, "自动感知：自检内磁盘扫描关闭，缺目录报未识别");
+
+        // ── 结果目录 ──
+        var cfgRoot = Path.Combine(driveA, "MyResults");
+        Directory.CreateDirectory(cfgRoot);
+        var r1 = AutoDetect.ResolveResultsRoot(cfgRoot, new[] { driveA });
+        Check(r1.Found && r1.Value == cfgRoot && r1.Source == AutoDetect.SrcConfig,
+            "自动感知：配置目录存在即用配置（即使还没有型号目录）");
+        Check(r1.Evidence.Contains("暂未见"), "自动感知：配置目录无型号目录时证据如实说明");
+
+        var resA = Path.Combine(driveA, "Results");
+        Xml(resA, "Offline", "E3002781", "20260720", "P_Fts_PEU_G49_FCT2_SN1_1_1.xml");
+        Directory.SetLastWriteTime(Path.Combine(resA, "Offline", "E3002781"), new DateTime(2026, 7, 20));
+        var resB = Path.Combine(driveB, @"FTS\Results");
+        Xml(resB, "Online", "E3002782", "20260801", "P_Fts_PEU_G49_FCT3_SN2_1_1.xml");
+        Directory.SetLastWriteTime(Path.Combine(resB, "Online", "E3002782"), new DateTime(2026, 8, 1));
+        Directory.CreateDirectory(Path.Combine(driveB, "Results", "Offline", "NotAModel")); // 有 Offline 但没有合法型号
+
+        var missing = Path.Combine(driveA, "Gone");
+        var r2 = AutoDetect.ResolveResultsRoot(missing, new[] { driveA, driveB });
+        Check(r2.Found && r2.Value == resB && r2.Source == AutoDetect.SrcDiskScan,
+            $"自动感知：配置目录不存在时扫盘，多个命中取最近写入（实得 {r2.Value}）");
+        Check(r2.Evidence.Contains("不存在") && r2.Evidence.Contains("1 个型号目录"), "自动感知：扫盘证据含原因与型号数");
+        Check(!AutoDetect.LooksLikeResultsRoot(Path.Combine(driveB, "Results"), out _, out _),
+            "自动感知：只有非法型号名的目录不算结果根");
+        var r3 = AutoDetect.ResolveResultsRoot("", new[] { driveA });
+        Check(r3.Found && r3.Value == resA && r3.Evidence.StartsWith("配置为空"), "自动感知：配置为空也走扫盘");
+
+        // ── 机台号：文件名解析与投票 ──
+        Check(AutoDetect.StationFromFileName("P_Fts_PEU_G49_FCT2_E3002781ABC_20260722_1.xml") == "FCT2", "机台号文件名：P_ 文件取 FCT2");
+        Check(AutoDetect.StationFromFileName(@"D:\x\O_Fts_PEU_G49_fct12_SN_1_1.xml") == "FCT12", "机台号文件名：带目录/小写/两位数");
+        Check(AutoDetect.StationFromFileName("P_Fts_PEU_G49_FCT123_SN_1.xml") == null, "机台号文件名：三位数不认");
+        Check(AutoDetect.StationFromFileName("P_Fts_PEU_G49_PANELFCT2_SN_1.xml") == null, "机台号文件名：FCT 须是独立字段");
+        Check(AutoDetect.StationFromFileName(null) == null, "机台号文件名：空输入返回 null");
+
+        var names = Enumerable.Range(0, 9).Select(i => $"P_Fts_PEU_G49_FCT2_SN{i}_1_1.xml")
+            .Append("P_Fts_PEU_G49_FCT1_SNX_1_1.xml").Append("readme.xml").ToList();
+        var v1 = AutoDetect.VoteStation(names);
+        Check(v1.Found && v1.Value == "FCT2" && v1.Source == AutoDetect.SrcFileName, "机台号投票：9:1 采信多数");
+        Check(v1.Evidence.Contains("FCT2×9") && v1.Evidence.Contains("FCT1×1"), "机台号投票：证据含票数");
+        var mixed = Enumerable.Range(0, 6).Select(i => $"P_Fts_PEU_G49_FCT2_S{i}_1.xml")
+            .Concat(Enumerable.Range(0, 4).Select(i => $"P_Fts_PEU_G49_FCT5_S{i}_1.xml"));
+        Check(!AutoDetect.VoteStation(mixed).Found, "机台号投票：6:4 不够一致，不采信");
+        Check(!AutoDetect.VoteStation(names.Take(3)).Found, "机台号投票：票数不足 5 不采信");
+        Check(!AutoDetect.VoteStation(new[] { "a.xml" }).Found, "机台号投票：无 FCTn 字样报未识别");
+
+        // ── 机台号：最近文件只取每型号最近两个日期目录 ──
+        var resC = Path.Combine(baseDir, "C", "Results");
+        for (int i = 0; i < 6; i++) Xml(resC, "Online", "E3002783", "20260101", $"P_Fts_PEU_G49_FCT7_OLD{i}_1.xml");
+        for (int i = 0; i < 6; i++) Xml(resC, "Online", "E3002783", "20260301", $"P_Fts_PEU_G49_FCT4_A{i}_1.xml");
+        for (int i = 0; i < 6; i++) Xml(resC, "Online", "E3002783", "20260302", $"P_Fts_PEU_G49_FCT4_B{i}_1.xml");
+        Xml(resC, "Online", "E3002783", "notadate", "P_Fts_PEU_G49_FCT9_Z_1.xml");
+        var recent = AutoDetect.RecentResultFileNames(resC);
+        Check(recent.Count == 12 && recent.All(n => n.Contains("_FCT4_")),
+            $"机台号：只读每型号最近 2 个日期目录（实得 {recent.Count} 个）");
+        Check(AutoDetect.RecentResultFileNames(resC, max: 5).Count == 5, "机台号：最近文件数封顶");
+
+        // ── 机台号：优先级 配置 > IP > 文件名，且惰性访问结果目录 ──
+        bool rootTouched = false;
+        string? Root() { rootTouched = true; return resC; }
+        var s1 = AutoDetect.ResolveStation(" FCT9 ", () => "FCT1", Root);
+        Check(s1.Value == "FCT9" && s1.Source == AutoDetect.SrcConfig && !rootTouched, "机台号优先级：配置优先（去空格），不碰磁盘");
+        var s2 = AutoDetect.ResolveStation("", () => "FCT1", Root);
+        Check(s2.Value == "FCT1" && s2.Source == AutoDetect.SrcIp && !rootTouched, "机台号优先级：IP 表次之，不碰磁盘");
+        var s3 = AutoDetect.ResolveStation("", () => null, Root);
+        Check(s3.Value == "FCT4" && s3.Source == AutoDetect.SrcFileName && rootTouched, "机台号优先级：IP 不中走文件名投票");
+        var s4 = AutoDetect.ResolveStation("", () => throw new InvalidOperationException("nic"), () => null);
+        Check(!s4.Found && s4.Source == AutoDetect.SrcNone, "机台号优先级：IP 探测抛异常且无结果目录 → 未识别不抛");
+
+        // ── 库文件：机台号识别出来后不丢老库 ──
+        var dataDir = Path.Combine(baseDir, "data");
+        Directory.CreateDirectory(dataDir);
+        Check(AutoDetect.DbFileFor(dataDir, "") == Path.Combine(dataDir, "fct.db"), "库文件：无机台号用 fct.db");
+        Check(AutoDetect.DbFileFor(dataDir, "FCT3") == Path.Combine(dataDir, "FCT3.db"), "库文件：全新机台建 {机台}.db");
+        File.WriteAllText(Path.Combine(dataDir, "fct.db"), "");
+        Check(AutoDetect.DbFileFor(dataDir, "FCT3") == Path.Combine(dataDir, "fct.db"), "库文件：只有老 fct.db 时沿用（历史不消失）");
+        File.WriteAllText(Path.Combine(dataDir, "FCT3.db"), "");
+        Check(AutoDetect.DbFileFor(dataDir, " FCT3 ") == Path.Combine(dataDir, "FCT3.db"), "库文件：已有 {机台}.db 优先");
+
+        // ── TDMS 目录 ──
+        var tdmsCfg = AutoDetect.ResolveTdmsRoot(@"Z:\nowhere\tdms", new[] { driveA });
+        Check(tdmsCfg.Value == @"Z:\nowhere\tdms" && tdmsCfg.Source == AutoDetect.SrcConfig && tdmsCfg.Evidence == "目录不存在",
+            "TDMS 目录：配置非空即用配置，不存在时证据标明");
+        Check(!AutoDetect.ResolveTdmsRoot("", new[] { driveA }).Found, "TDMS 目录：各盘没有则未识别");
+        Directory.CreateDirectory(Path.Combine(driveB, "TDMS Log", "Offline"));
+        var tdms = AutoDetect.ResolveTdmsRoot("", new[] { driveA, driveB });
+        Check(tdms.Found && tdms.Value == Path.Combine(driveB, "TDMS Log") && tdms.Evidence.Contains("Online/Offline"),
+            "TDMS 目录：扫到 FTS 默认 TDMS Log");
+
+        // ── FTS 程序目录 ──
+        var fts = Path.Combine(baseDir, "C", "FTS");
+        var ini = Path.Combine(fts, "Apps", "PEU", "Cfg", "FCT.ini");
+        Directory.CreateDirectory(Path.GetDirectoryName(ini)!);
+        File.WriteAllText(ini, "");
+        Check(AutoDetect.FtsRootFromIni(ini) == fts, "FTS 目录：从 FCT.ini 位置反推 FTS 祖先目录");
+        Check(AutoDetect.FtsRootFromIni(Path.Combine(baseDir, "x", "FCT.ini")) == null, "FTS 目录：没有 FTS 祖先返回 null");
+        var f1 = AutoDetect.ResolveFtsRoot(@"Z:\FTS", ini);
+        Check(f1.Found && f1.Value == fts && f1.Source == AutoDetect.SrcIniPath, "FTS 目录：配置不存在时按 FCT.ini 反推");
+        var f2 = AutoDetect.ResolveFtsRoot(driveA, ini);
+        Check(f2.Value == driveA && f2.Source == AutoDetect.SrcConfig, "FTS 目录：配置存在即用配置");
+        Check(!AutoDetect.ResolveFtsRoot(@"Z:\FTS", null).Found, "FTS 目录：配置不存在且无 FCT.ini 报未识别");
+
+        // ── 快照：按固定顺序输出，同 key 覆盖 ──
+        AutoDetect.ResetSnapshot();
+        AutoDetect.Publish(tdms);
+        AutoDetect.Publish(s3);
+        AutoDetect.Publish(r2);
+        AutoDetect.Publish(s1);
+        var snap = AutoDetect.Snapshot();
+        Check(snap.Count == 3 && snap[0].Key == AutoDetect.KeyStation && snap[0].Value == "FCT9"
+              && snap[1].Key == AutoDetect.KeyResultsRoot && snap[2].Key == AutoDetect.KeyTdmsRoot,
+            "感知快照：同 key 覆盖，按 机台号/结果目录/TDMS 顺序输出");
+        Check(AutoDetect.Get(AutoDetect.KeyFtsRoot) == null, "感知快照：未发布项返回 null");
+        Check(new Detection("k", "结果目录", "", AutoDetect.SrcNone, "x").Describe() == "结果目录: (未识别) [未识别] x",
+            "感知快照：Describe 格式");
+        AutoDetect.ResetSnapshot();
+
+        // ── 配置契约：识别结果不进 AppConfig（不会被 Save 写回 config.json） ──
+        Check(!typeof(AppConfig).GetProperties().Any(p => p.Name.Contains("Detect", StringComparison.OrdinalIgnoreCase)),
+            "配置契约：自动感知不进 AppConfig（不会被 Save 写回 config.json）");
     }
 }

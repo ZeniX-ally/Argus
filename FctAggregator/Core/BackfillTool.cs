@@ -43,13 +43,15 @@ public static class BackfillTool
         // 审计：水位只升不降（多 Online/Offline×机型 目录遍历顺序下，末次写入可能小于已处理的最大日期，导致每轮整窗重扫）
         var wmMax = wm;
 
-        var root = cfg.ResultsRoot;
-        if (!Directory.Exists(root))
+        var rootDet = AutoDetect.ResolveResultsRoot(cfg.ResultsRoot);
+        var root = rootDet.Value;
+        if (!rootDet.Found)
         {
             report.Skipped = true;
-            report.SkipReason = $"results_root 不存在: {root}";
+            report.SkipReason = $"results_root 不存在: {cfg.ResultsRoot}（{rootDet.Evidence}）";
             return report;
         }
+        if (rootDet.Source != AutoDetect.SrcConfig) onProgress?.Invoke($"[感知] {rootDet.Describe()}");
 
         onProgress?.Invoke($"窗口 {from:yyyy-MM-dd} ~ {today:yyyy-MM-dd}");
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -164,12 +166,9 @@ public static class BackfillTool
         if (!cfg.AnalyzeCollectPass && !(cfg.AnalyzeTdmsEnabled && !string.IsNullOrWhiteSpace(cfg.TdmsRoot)))
             Console.WriteLine("analyze_collect_pass=false 且 TDMS 特征化未启用，测量值/TDMS 回填跳过（SN 补采仍执行）。");
 
-        var sid = cfg.StationId;
-        if (string.IsNullOrEmpty(sid))
-        {
-            try { sid = StationDetector.DetectStation() ?? ""; } catch { }
-        }
-        var dbFile = dbPathOverride ?? Path.Combine(AppConfig.BaseDir, "data", $"{(string.IsNullOrEmpty(sid) ? "fct" : sid)}.db");
+        var sid = "";
+        try { sid = AutoDetect.ResolveStationFor(cfg).Value; } catch { }
+        var dbFile = dbPathOverride ?? AutoDetect.DbFileFor(Path.Combine(AppConfig.BaseDir, "data"), sid);
         if (!File.Exists(dbFile))
         {
             Console.WriteLine($"本机库不存在，先运行主程序完成采集后再回填: {dbFile}");

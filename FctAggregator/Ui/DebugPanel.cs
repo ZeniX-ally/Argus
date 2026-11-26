@@ -214,13 +214,15 @@ public class DebugPanel : Panel
         Print($"config station_id: '{_engine.Config.StationId}'");
         Print($"IP识别机台号: {detected ?? "(未识别)"}");
         Print($"当前使用: {(string.IsNullOrEmpty(_engine.ResolvedStationId) ? "UNKNOWN" : _engine.ResolvedStationId)}");
+        Print("── 自动感知 ──");
+        foreach (var d in AutoDetect.Snapshot()) Print("  " + d.Describe());
     }
 
     private void TestModels()
     {
         RunBusy("正在扫描型号目录…", () =>
         {
-        var root = _engine.Config.ResultsRoot;
+        var root = _engine.ResultsRoot.Length > 0 ? _engine.ResultsRoot : _engine.Config.ResultsRoot;
         if (!Directory.Exists(root)) { Print($"结果目录不存在: {root}"); return; }
         var found = new List<string>();
         foreach (var cat in new[] { "Online", "Offline" })
@@ -333,7 +335,7 @@ public class DebugPanel : Panel
         var c = _engine.Config;
         Print("当前配置:");
         Print($"  station_id: '{c.StationId}'");
-        Print($"  results_root: {c.ResultsRoot}");
+        Print($"  results_root: {c.ResultsRoot}" + (_engine.ResultsRoot.Length > 0 && !string.Equals(_engine.ResultsRoot, c.ResultsRoot, StringComparison.OrdinalIgnoreCase) ? $"（实际采集: {_engine.ResultsRoot}，自动识别）" : ""));
         Print($"  fct_ini_path: {c.FctIniPath}");
         Print($"  webhook: {(string.IsNullOrEmpty(c.WebhookUrl) ? "未配置" : c.WebhookUrl[..Math.Min(50, c.WebhookUrl.Length)] + "...")}");
         Print($"  log_level: {c.LogLevel}");
