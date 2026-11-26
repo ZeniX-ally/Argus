@@ -97,6 +97,11 @@ public class AppConfig
     public double AnalyzeAttrDevRatio { get; set; } = 1.5;
     public double AnalyzeEffectD { get; set; } = 0.8;
 
+    // v3.63.0 判责内核（judge_*）
+    public bool JudgeEnabled { get; set; } = true;
+    /// <summary>判责权重覆盖 JSON（{"E1":4.0} 形态）；空 = 内置表。现场调权不发改版。</summary>
+    public string JudgeWeights { get; set; } = "";
+
     private static AppConfig? _instance;
     public const string FallbackWebhookUrl = "";
 
@@ -248,6 +253,8 @@ public class AppConfig
                 if (root.TryGetProperty("analyze_attr_min_bucket", out v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var aam) && aam >= 1) cfg.AnalyzeAttrMinBucket = aam;
                 if (root.TryGetProperty("analyze_attr_dev_ratio", out v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var aad) && aad > 0) cfg.AnalyzeAttrDevRatio = aad;
                 if (root.TryGetProperty("analyze_effect_d", out v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var aed) && aed > 0) cfg.AnalyzeEffectD = aed;
+                if (root.TryGetProperty("judge_enabled", out v)) cfg.JudgeEnabled = v.ValueKind != JsonValueKind.False;
+                if (root.TryGetProperty("judge_weights", out v) && v.ValueKind == JsonValueKind.String) cfg.JudgeWeights = (GetStringSafe(v) ?? "").Trim();
                 return cfg;
             }
             else
@@ -379,6 +386,7 @@ public class AppConfig
                     "tdms_root", "analyze_tdms_max_kb", "analyze_tdms_max_channels",
                     "analyze_fail_attr_enabled", "analyze_fixture_enabled", "analyze_attr_min_bucket",
                     "analyze_attr_dev_ratio", "analyze_effect_d",
+                    "judge_enabled", "judge_weights",
                 };
                 foreach (var prop in doc.RootElement.EnumerateObject())
                 {
@@ -456,6 +464,8 @@ public class AppConfig
                 writer.WriteNumber("analyze_attr_min_bucket", AnalyzeAttrMinBucket);
                 writer.WriteNumber("analyze_attr_dev_ratio", AnalyzeAttrDevRatio);
                 writer.WriteNumber("analyze_effect_d", AnalyzeEffectD);
+                writer.WriteBoolean("judge_enabled", JudgeEnabled);
+                writer.WriteString("judge_weights", JudgeWeights);
                 writer.WriteEndObject();
             }
             var tmp = path + ".tmp";

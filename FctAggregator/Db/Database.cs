@@ -419,6 +419,13 @@ public sealed partial class Database
             ";
             cmd11.ExecuteNonQuery();
 
+            // v3.63.0 判责内核：fail_verdicts（幂等建表，DDL 按域放 Database.Verdicts.cs）
+            using (var cmdV = conn.CreateCommand())
+            {
+                cmdV.CommandText = VerdictsDdl;
+                cmdV.ExecuteNonQuery();
+            }
+
             // 审计 M13：归因统计四条查询以 substr(...) 过滤，非 sargable 全表扫描×4（维护窗口拉长）——
             // 补虚拟生成列 batch_ts_date + 索引（幂等；虚拟列不回填历史，老库零成本升级）。
             // 幂等用 try/catch 吞 duplicate（pragma_table_info 表值函数在重复 Init 场景下判定不稳，实测会误报 0）

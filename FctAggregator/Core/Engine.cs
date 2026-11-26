@@ -9,6 +9,7 @@ public class Engine
     private readonly Database _db;
     private readonly DbMaintenance _maintenance;
     private readonly FeishuFailBatcher _failBatcher; // FAIL 告警批处理（窗口内合并成一张卡，治批量不良刷屏）
+    private readonly Judgment.JudgePipeline? _judgePipeline; // v3.63.0 判责内核：后台队列消化，judge_enabled 关闭时为 null
     private readonly string _stationId;
     private readonly List<FileSystemWatcher> _watchers = new();
     private readonly object _watcherLock = new();
@@ -73,6 +74,11 @@ public class Engine
         _db = new Database(dbFile);
         _maintenance = DbMaintenance.StartFor(cfg, _db);
         _failBatcher = new FeishuFailBatcher(cfg, _db);
+        if (cfg.JudgeEnabled)
+        {
+            _judgePipeline = new Judgment.JudgePipeline(_db, cfg);
+            Logger.Info($"[判责] 内核已启动（judge_version={Judgment.VerdictRules.JudgeVersion}）");
+        }
 
         try { DeviceSampleRecorder.Instance.Start(); } catch { }
 
@@ -139,6 +145,7 @@ public class Engine
             AppState.SetStatus("error");
             _initialScanComplete = true;
             StartAutoBackfillSn(); // 无扫描可做，仍触发一次 SN 补账（幂等）
+            StartJudgeBackfill();  // 判责回填同理：存量未判记录不依赖结果目录
             _rootProbeTimer = new System.Threading.Timer(_ => ProbeResultsRoot(), null,
                 TimeSpan.FromSeconds(RootProbeSeconds), TimeSpan.FromSeconds(RootProbeSeconds));
             return;
@@ -243,6 +250,16 @@ public class Engine
         RefreshStats();
         Logger.Info("历史扫描完成，FAIL 告警推送已启用");
         StartAutoBackfillSn();
+        StartJudgeBackfill();
+    }
+
+    private void StartJudgeBackfill()
+    {
+        // v3.63.0 判责启动回填：补判从未判过的 FAIL + 重判规则版本落后的旧判定。
+        // 与 SN 补账同节奏（历史扫描完成后触发），避开扫描批写的 SQLite 锁竞争。
+        var pipeline = _judgePipeline;
+        if (pipeline == null) return;
+        Task.Run(() => { try { pipeline.EnqueueBackfill(); } catch { } });
     }
 
     private void AutoBackfillSn()
@@ -300,6 +317,8 @@ public class Engine
         }
         catch (Exception ex) { Logger.Warning($"[飞书推送] 退出冲刷异常: {ex.Message}"); }
         _failBatcher.Dispose();
+        // 判责队列关停：在途判定做完或超时即放。漏判的记录由下次启动的 EnqueueBackfill 兜底（NOT EXISTS 口径）。
+        try { _judgePipeline?.Dispose(); } catch { }
     }
 
     private List<string> DiscoverModels(string root)
@@ -643,6 +662,18 @@ public class Engine
             {
                 try { TdmsFeatureCollector.Enqueue(rec, outcome.RecordId); }
                 catch (Exception ex) { Logger.Warning($"[TDMS] 特征化入队失败: {ex.Message}"); }
+            }
+
+            // v3.63.0 判责：新 FAIL 入队判定；同 SN 每入库一条新记录，该 SN 的未决 FAIL 重判
+            // （E1/P1 翻转的载体——判定是时间的函数）。两入口各自幂等，后台队列消化，主链零阻塞。
+            if (_judgePipeline != null)
+            {
+                try
+                {
+                    if (rec.Result == "FAIL") _judgePipeline.Enqueue(outcome.RecordId);
+                    _judgePipeline.EnqueueRetest(rec.Sn);
+                }
+                catch (Exception ex) { Logger.Warning($"[判责] 入队失败: {ex.Message}"); }
             }
         }
 

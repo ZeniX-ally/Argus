@@ -71,6 +71,8 @@
     "analyze_attr_min_bucket": 20,
     "analyze_attr_dev_ratio": 1.5,
     "analyze_effect_d": 0.8,
+    "judge_enabled": true,
+    "judge_weights": "",
     "fts": {
         "hookspool_path": "C:\\FTS\\HookSpool",
         "results_path": "D:/Results"

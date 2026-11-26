@@ -1337,6 +1337,9 @@ class SelfTest
         Console.WriteLine("\n【v3.62.0 独立更新器】扫包 / 找安装 / lnk / 部署 / 回滚");
         RunUpdaterCoreTests(work);
 
+        Console.WriteLine("\n【v3.63.0 判责内核】证据发射 / 合成 / 权重 / 持久化 / 复测翻转 / 回填");
+        RunJudgmentTests(work);
+
         Console.WriteLine(_fail == 0 ? "\n==== 全部通过 ====" : $"\n==== {_fail} 项失败 ====");
         return _fail == 0 ? 0 : 1;
     }
@@ -7199,5 +7202,416 @@ Argus 统一发布包  v{newer}
             && UpdaterScan.DefaultShareSource.Contains("PEU-G49-FCT1")
             && UpdaterScan.DefaultShareSource.Contains("share_folder"),
             "更新器: 默认包来源是产线共享 UNC（PEU-G49-FCT1\\share_folder）");
+    }
+
+    /// <summary>v3.63.0 判责内核：限值几何 / 证据发射器 / 合成器 / 权重覆盖 / 序列化 /
+    /// CollectAll 交互规则 / 持久化 / 端到端复测翻转 / 回填候选。</summary>
+    static void RunJudgmentTests(string work)
+    {
+        // ── 限值几何 ──
+        Check(!FctAggregator.Judgment.EvidenceCollect.IsOut(1.0, 0.0, 2.0), "判责: 限内值不判出限");
+        Check(FctAggregator.Judgment.EvidenceCollect.IsOut(2.5, 0.0, 2.0), "判责: 超上限判出限");
+        Check(FctAggregator.Judgment.EvidenceCollect.IsOut(-0.1, 0.0, 2.0), "判责: 破下限判出限");
+        Check(FctAggregator.Judgment.EvidenceCollect.IsOut(0.0, 0.0, 2.0) == false && FctAggregator.Judgment.EvidenceCollect.IsOut(2.0, 0.0, 2.0) == false, "判责: 贴边不判出限");
+        Check(!FctAggregator.Judgment.EvidenceCollect.IsOut(null, 0.0, 2.0), "判责: 缺值不判出限");
+        Check(!FctAggregator.Judgment.EvidenceCollect.IsOut(double.NaN, 0.0, 2.0), "判责: NaN 不判出限");
+
+        var band2 = FctAggregator.Judgment.EvidenceCollect.NoiseBand(0.0, 1.0, null);
+        Check(band2 != null && Math.Abs(band2.Value - 0.01) < 1e-9, $"判责: 双限量程 1% 噪声带（实得 {band2}）");
+        var band1 = FctAggregator.Judgment.EvidenceCollect.NoiseBand(null, 10.0, null);
+        Check(band1 != null && Math.Abs(band1.Value - 0.1) < 1e-9, "判责: 单限取量级 1% 噪声带");
+        Check(FctAggregator.Judgment.EvidenceCollect.NoiseBand(null, null, null) == null, "判责: 限值全缺噪声带为 null");
+        var bandFloor = FctAggregator.Judgment.EvidenceCollect.NoiseBand(0.0, 0.0, null);
+        Check(bandFloor != null && bandFloor.Value >= 1e-6, "判责: 零量程有地板保护不除零");
+
+        var ratio1 = FctAggregator.Judgment.EvidenceCollect.DeviationRatio(1.5, 0.0, 1.0);
+        Check(ratio1 != null && Math.Abs(ratio1.Value - 50.0) < 1e-6, $"判责: 出限 0.5 / 带 0.01 = 50（实得 {ratio1}）");
+        Check(FctAggregator.Judgment.EvidenceCollect.DeviationRatio(0.5, 0.0, 1.0) == null, "判责: 限内值无比值");
+        Check(FctAggregator.Judgment.EvidenceCollect.DeviationRatio(null, 0.0, 1.0) == null, "判责: 缺值无比值");
+        Check(FctAggregator.Judgment.EvidenceCollect.DeviationRatio(1.5, null, null) == null, "判责: 无限值无比值");
+
+        // ── 发射器输入助手 ──
+        static FctAggregator.Judgment.EvidenceCollect.Input MkInput(double? v = null, double? lo = null, double? hi = null, string sn = "SN-T")
+        {
+            var input = new FctAggregator.Judgment.EvidenceCollect.Input { Sn = sn, Model = "G49" };
+            input.Item.TestName = "KL30";
+            input.Item.Value = v;
+            input.Item.LoLim = lo;
+            input.Item.HiLim = hi;
+            return input;
+        }
+        static FctAggregator.Judgment.EvidenceCollect.LaterRun RunAt(string result, string failReason, string ts)
+            => new(result, failReason, ts);
+
+        // ── E7 中止短路 ──
+        {
+            var input = MkInput(1.5, 0.0, 1.0);
+            input.IsAbortClass = true;
+            var e7 = FctAggregator.Judgment.EvidenceCollect.EmitAbort(input);
+            Check(e7 != null && e7.Code == "E7" && e7.Weight == 0, "判责: E7 中止发射且权重恒 0");
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitAbort(MkInput(1.5, 0.0, 1.0)) == null, "判责: 非中止类 E7 不发射");
+            Check(FctAggregator.Judgment.JudgePipeline.IsAbortClass("UUT Status Err at step 3", "FAIL"), "判责: fail_reason 含 UUT Status Err 命中中止");
+            Check(FctAggregator.Judgment.JudgePipeline.IsAbortClass("UUT_STATUS_ERR", "FAIL"), "判责: 下划线形态同样命中");
+            Check(!FctAggregator.Judgment.JudgePipeline.IsAbortClass("KL30 超上限", "FAIL"), "判责: 普通 FAIL 不命中中止");
+        }
+
+        // ── E1/P1 复测链 ──
+        {
+            var none = MkInput(1.5, 0.0, 1.0); // RunsAfter null = 查不到历史
+            var c0 = FctAggregator.Judgment.EvidenceCollect.EmitChain(none);
+            Check(c0.Evidence.Count == 0 && !c0.AwaitingRetest, "判责: 无 SN 历史链不投票也不等待");
+
+            var empty = MkInput(1.5, 0.0, 1.0);
+            empty.RunsAfter = new List<FctAggregator.Judgment.EvidenceCollect.LaterRun>();
+            var c1 = FctAggregator.Judgment.EvidenceCollect.EmitChain(empty);
+            Check(c1.Evidence.Count == 0 && c1.AwaitingRetest, "判责: 无后续记录 = 等待复测（开放证据）");
+
+            var pass = MkInput(1.5, 0.0, 1.0);
+            pass.RunsAfter = new List<FctAggregator.Judgment.EvidenceCollect.LaterRun> { RunAt("PASS", "", "2026-10-06 14:32:00") };
+            var c2 = FctAggregator.Judgment.EvidenceCollect.EmitChain(pass);
+            Check(c2.Evidence.Count == 1 && c2.Evidence[0].Code == "E1" && !c2.AwaitingRetest, "判责: 复测 PASS 出 E1 且不再等待");
+            Check(c2.Evidence[0].Text.Contains("14:32"), $"判责: E1 文字带复测时刻（实得「{c2.Evidence[0].Text}」）");
+
+            var failSame = MkInput(1.5, 0.0, 1.0);
+            failSame.RunsAfter = new List<FctAggregator.Judgment.EvidenceCollect.LaterRun> { RunAt("FAIL", "KL30 超上限", "2026-10-06 15:00:00") };
+            var c3 = FctAggregator.Judgment.EvidenceCollect.EmitChain(failSame);
+            Check(c3.Evidence.Count == 1 && c3.Evidence[0].Code == "P1" && c3.Evidence[0].Direction == FctAggregator.Judgment.VerdictDirection.Product,
+                "判责: 复测 FAIL 同一项出 P1 指向产品");
+
+            var failOther = MkInput(1.5, 0.0, 1.0);
+            failOther.RunsAfter = new List<FctAggregator.Judgment.EvidenceCollect.LaterRun> { RunAt("FAIL", "别的项挂了", "2026-10-06 15:00:00") };
+            var c4 = FctAggregator.Judgment.EvidenceCollect.EmitChain(failOther);
+            Check(c4.Evidence.Count == 0 && !c4.AwaitingRetest, "判责: 复测 FAIL 别的项不投票也不再等待");
+
+            var noSn = MkInput(1.5, 0.0, 1.0, sn: "");
+            noSn.RunsAfter = new List<FctAggregator.Judgment.EvidenceCollect.LaterRun> { RunAt("PASS", "", "2026-10-06 14:32:00") };
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitChain(noSn).Evidence.Count == 0, "判责: 空 SN 复测链不投票");
+        }
+
+        // ── E2/P3 数值走向 ──
+        {
+            var back = MkInput(1.5, 0.0, 1.0);
+            back.LaterValue = new FctAggregator.Judgment.EvidenceCollect.LaterItemValue(0.5, false, "2026-10-06 14:32:00");
+            var e2 = FctAggregator.Judgment.EvidenceCollect.EmitTrend(back);
+            Check(e2 != null && e2.Code == "E2" && e2.Text.Contains("0.5"), $"判责: 回限内出 E2（实得「{e2?.Text}」）");
+
+            var worse = MkInput(1.5, 0.0, 1.0); // 本次 ratio 50
+            worse.LaterValue = new FctAggregator.Judgment.EvidenceCollect.LaterItemValue(2.2, true, "2026-10-06 15:00:00"); // ratio 120 ≥ 50×1.2
+            var p3 = FctAggregator.Judgment.EvidenceCollect.EmitTrend(worse);
+            Check(p3 != null && p3.Code == "P3", "判责: 持续恶化出 P3");
+
+            var flat = MkInput(1.5, 0.0, 1.0);
+            flat.LaterValue = new FctAggregator.Judgment.EvidenceCollect.LaterItemValue(1.55, true, "2026-10-06 15:00:00"); // 原地踏步
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitTrend(flat) == null, "判责: 持续出限但不恶化不投票");
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitTrend(MkInput(1.5, 0.0, 1.0)) == null, "判责: 无后续取值不投票");
+        }
+
+        // ── E3/P2 出限幅度 ──
+        {
+            var tiny = MkInput(1.005, 0.0, 1.0); // ratio 0.5
+            var e3 = FctAggregator.Judgment.EvidenceCollect.EmitMagnitude(tiny);
+            Check(e3 != null && e3.Code == "E3", "判责: 噪声带内微小出限出 E3");
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitMagnitude(MkInput(1.02, 0.0, 1.0)) == null, "判责: 死区（1~3 倍）不投票");
+            var big = MkInput(1.5, 0.0, 1.0); // ratio 50
+            var p2 = FctAggregator.Judgment.EvidenceCollect.EmitMagnitude(big);
+            Check(p2 != null && p2.Code == "P2", "判责: 明显出限出 P2");
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitMagnitude(MkInput(0.5, 0.0, 1.0)) == null, "判责: 限内值无幅度证据");
+        }
+
+        // ── P4 首测即挂 ──
+        {
+            var first = MkInput(1.5, 0.0, 1.0);
+            first.RunsBeforeCount = 0;
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitFirstRun(first)?.Code == "P4", "判责: 首测即挂且偏差明显出 P4");
+            var second = MkInput(1.5, 0.0, 1.0);
+            second.RunsBeforeCount = 2;
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitFirstRun(second) == null, "判责: 非首测不出 P4");
+            var firstTiny = MkInput(1.005, 0.0, 1.0);
+            firstTiny.RunsBeforeCount = 0;
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitFirstRun(firstTiny) == null, "判责: 首测微小出限不出 P4");
+            var unknown = MkInput(1.5, 0.0, 1.0); // RunsBeforeCount 默认 -1
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitFirstRun(unknown) == null, "判责: 次数未知不出 P4");
+        }
+
+        // ── E4 治具窗口 ──
+        {
+            var w3 = MkInput(); w3.BatchWindowBoards = 3;
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitBatchWindow(w3)?.Code == "E4", "判责: 窗口 3 片连挂出 E4");
+            var w2 = MkInput(); w2.BatchWindowBoards = 2;
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitBatchWindow(w2) == null, "判责: 窗口 2 片不出 E4");
+        }
+
+        // ── E5 学习分布 ──
+        {
+            var inD = MkInput(0.55, 0.0, 1.0);
+            inD.ModelP01 = 0.45; inD.ModelP99 = 0.65; inD.ModelN = 100; inD.ModelStatus = "ready";
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitInDistribution(inD)?.Code == "E5", "判责: 落在 PASS 分布内出 E5");
+            var outD = MkInput(0.9, 0.0, 1.0);
+            outD.ModelP01 = 0.45; outD.ModelP99 = 0.65; outD.ModelStatus = "ready";
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitInDistribution(outD) == null, "判责: 分布外不出 E5");
+            var learning = MkInput(0.55, 0.0, 1.0);
+            learning.ModelP01 = 0.45; learning.ModelP99 = 0.65; learning.ModelStatus = "learning";
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitInDistribution(learning) == null, "判责: 模型未学成不出 E5");
+            var noModel = MkInput(0.55, 0.0, 1.0);
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitInDistribution(noModel) == null, "判责: 无模型不出 E5");
+        }
+
+        // ── E6 治具画像 ──
+        {
+            var fx = MkInput(); fx.FixtureId = "JIG-2"; fx.FixtureSameItemFails = 3; fx.FixtureTotalFails = 4;
+            var e6 = FctAggregator.Judgment.EvidenceCollect.EmitFixtureProfile(fx);
+            Check(e6 != null && e6.Code == "E6" && e6.Text.Contains("JIG-2"), $"判责: 治具反复同项出 E6（实得「{e6?.Text}」）");
+            var fxSpread = MkInput(); fxSpread.FixtureId = "JIG-2"; fxSpread.FixtureSameItemFails = 3; fxSpread.FixtureTotalFails = 10;
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitFixtureProfile(fxSpread) == null, "判责: 治具故障分散不出 E6");
+            var fxNone = MkInput(); fxNone.FixtureSameItemFails = -1; fxNone.FixtureTotalFails = -1;
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitFixtureProfile(fxNone) == null, "判责: fixture 缺失不投票");
+            var fxFew = MkInput(); fxFew.FixtureSameItemFails = 2; fxFew.FixtureTotalFails = 2;
+            Check(FctAggregator.Judgment.EvidenceCollect.EmitFixtureProfile(fxFew) == null, "判责: 次数不足 3 不出 E6");
+        }
+
+        // ── 权重解析与重赋权 ──
+        {
+            var def = FctAggregator.Judgment.VerdictRules.ResolveWeights(null);
+            Check(def["E1"] == 5.0 && def["P1"] == 4.0, "判责: 内置权重表 E1=5.0/P1=4.0");
+            Check(FctAggregator.Judgment.VerdictRules.ResolveWeights("not-json")["E1"] == 5.0, "判责: 非法 JSON 静默回默认");
+            var over = FctAggregator.Judgment.VerdictRules.ResolveWeights("{\"E1\":4.5,\"P2\":100}");
+            Check(over["E1"] == 4.5, "判责: 覆盖生效 E1=4.5");
+            Check(over["P2"] == 2.5, "判责: 越界值（≥100）忽略保默认");
+            var over99 = FctAggregator.Judgment.VerdictRules.ResolveWeights("{\"P2\":99.5}");
+            Check(over99["P2"] == 99.5, "判责: 100 以内的覆盖值生效");
+            Check(FctAggregator.Judgment.VerdictRules.ResolveWeights("{\"E1\":-1}")["E1"] == 5.0, "判责: 负权重忽略");
+            var rw = FctAggregator.Judgment.VerdictRules.Reweight(
+                new[] { FctAggregator.Judgment.Evidence.Machine("E1", 5.0, "x") }, over);
+            Check(rw.Count == 1 && Math.Abs(rw[0].Weight - 4.5) < 1e-9, "判责: Reweight 按表替换权重");
+        }
+
+        // ── 合成器 ──
+        {
+            var m5 = FctAggregator.Judgment.VerdictRules.Synthesize(
+                new[] { FctAggregator.Judgment.Evidence.Machine("E1", 5.0, "复测过") }, awaitingRetest: false);
+            Check(m5.Kind == FctAggregator.Judgment.VerdictKind.Machine, "判责: 单边机台分过门槛判 Machine");
+            Check(Math.Abs(m5.Confidence - 5.0 / 8.0) < 1e-9, $"判责: 置信度按胜出分归一（实得 {m5.Confidence:F3}）");
+            var m8 = FctAggregator.Judgment.VerdictRules.Synthesize(
+                new[] { FctAggregator.Judgment.Evidence.Machine("E1", 5.0, "a"), FctAggregator.Judgment.Evidence.Machine("E2", 3.0, "b") }, false);
+            Check(m8.Confidence >= 1.0 - 1e-9, "判责: 机台分 8 置信度封顶 1.0");
+            var p = FctAggregator.Judgment.VerdictRules.Synthesize(
+                new[] { FctAggregator.Judgment.Evidence.Product("P1", 4.0, "复测仍挂") }, false);
+            Check(p.Kind == FctAggregator.Judgment.VerdictKind.Product, "判责: 产品分过门槛判 Product");
+            var tied = FctAggregator.Judgment.VerdictRules.Synthesize(
+                new[] { FctAggregator.Judgment.Evidence.Machine("E3", 1.5, "a"), FctAggregator.Judgment.Evidence.Product("P2", 2.5, "b") }, false);
+            Check(tied.Kind == FctAggregator.Judgment.VerdictKind.Uncertain, "判责: 分差不过门槛判 Uncertain");
+            var zero = FctAggregator.Judgment.VerdictRules.Synthesize(Array.Empty<FctAggregator.Judgment.Evidence>(), true);
+            Check(zero.Kind == FctAggregator.Judgment.VerdictKind.Uncertain && zero.Confidence == 0 && zero.AwaitingRetest,
+                "判责: 零证据 = 不确定零置信且保留等待标");
+            var ab = FctAggregator.Judgment.VerdictRules.Synthesize(
+                new[] { FctAggregator.Judgment.Evidence.Product("P1", 9.9, "x"), FctAggregator.Judgment.Evidence.Machine("E7", 0, "中止") }, false);
+            Check(ab.Kind == FctAggregator.Judgment.VerdictKind.Aborted && ab.Confidence == 1.0, "判责: E7 短路判 Aborted 不看计分");
+            var edge = FctAggregator.Judgment.VerdictRules.Synthesize(
+                new[] { FctAggregator.Judgment.Evidence.Machine("E2", 3.0, "a") }, false);
+            Check(edge.Kind == FctAggregator.Judgment.VerdictKind.Machine, "判责: 分差恰等于门槛出判定");
+            var edge2 = FctAggregator.Judgment.VerdictRules.Synthesize(
+                new[] { FctAggregator.Judgment.Evidence.Machine("E2", 2.999, "a") }, false);
+            Check(edge2.Kind == FctAggregator.Judgment.VerdictKind.Uncertain, "判责: 门槛差一丝仍不确定");
+        }
+
+        // ── 序列化往返 ──
+        {
+            var ev = new List<FctAggregator.Judgment.Evidence>
+            {
+                FctAggregator.Judgment.Evidence.Machine("E1", 5.0, "该板 14:32 复测 PASS"),
+                FctAggregator.Judgment.Evidence.Product("P2", 2.5, "出限明显"),
+            };
+            var rt = FctAggregator.Judgment.VerdictRules.DeserializeEvidence(FctAggregator.Judgment.VerdictRules.SerializeEvidence(ev));
+            Check(rt.Count == 2 && rt[0].Code == "E1" && rt[0].Direction == FctAggregator.Judgment.VerdictDirection.Machine
+                && Math.Abs(rt[0].Weight - 5.0) < 1e-9 && rt[0].Text.Contains("14:32"),
+                "判责: 证据链 JSON 序列化往返保真");
+            Check(rt[1].Direction == FctAggregator.Judgment.VerdictDirection.Product, "判责: product 方向往返正确");
+            Check(FctAggregator.Judgment.VerdictRules.DeserializeEvidence("[]").Count == 0, "判责: 空数组反序列化为空链");
+            Check(FctAggregator.Judgment.VerdictRules.DeserializeEvidence("bad{{").Count == 0, "判责: 损坏 JSON 安全返回空链");
+            Check(FctAggregator.Judgment.VerdictRules.DeserializeEvidence(null).Count == 0, "判责: null JSON 安全返回空链");
+        }
+
+        // ── CollectAll 交互规则：E1 剔除测量值产品证据 ──
+        {
+            var input = MkInput(1.5, 0.0, 1.0); // P2 会发射（ratio 50）
+            input.RunsAfter = new List<FctAggregator.Judgment.EvidenceCollect.LaterRun> { RunAt("PASS", "", "2026-10-06 14:32:00") };
+            input.RunsBeforeCount = 0; // P4 也会发射
+            var all = FctAggregator.Judgment.JudgePipeline.CollectAll(input);
+            Check(all.Any(e => e.Code == "E1"), "判责: 交互场景 E1 在场");
+            Check(!all.Any(e => e.Code == "P2") && !all.Any(e => e.Code == "P4"),
+                "判责: 复测 PASS 后测量值产品证据被剔除（坏表读不出产品好坏）");
+            var noE1 = MkInput(1.5, 0.0, 1.0);
+            noE1.RunsAfter = new List<FctAggregator.Judgment.EvidenceCollect.LaterRun>();
+            noE1.RunsBeforeCount = 0;
+            var all2 = FctAggregator.Judgment.JudgePipeline.CollectAll(noE1);
+            Check(all2.Any(e => e.Code == "P2") && all2.Any(e => e.Code == "P4"), "判责: 无 E1 时 P2/P4 正常在场");
+        }
+
+        // ── 持久化与端到端复测翻转 ──
+        {
+            var dir = Path.Combine(work, "judge_e2e");
+            Directory.CreateDirectory(dir);
+            var db = new Database(Path.Combine(dir, "j.db"), setAsCurrent: false);
+            var cfg = new AppConfig();
+            var failXml = Path.Combine(dir, "fail.xml");
+            var passXml = Path.Combine(dir, "pass.xml");
+
+            TestRecord FailRec(string path, string ts, string val) => new()
+            {
+                StationId = "FCT1", Model = "G49", Result = "FAIL", TestDate = "20261006", Sn = "SN-J1",
+                FailReason = "KL30", BatchTimestamp = ts, XmlPath = path,
+                FailedTests = { new FailedTest { Name = "KL30", Value = val, Lolim = "0", Hilim = "1", Unit = "V" } },
+            };
+            TestRecord PassMeas(string path, string ts) => new()
+            {
+                StationId = "FCT1", Model = "G49", Result = "PASS", TestDate = "20261006", Sn = "SN-J1",
+                BatchTimestamp = ts, XmlPath = path,
+                Measurements = { new MeasurementRow { TestName = "KL30", Value = 0.5, ValueText = "0.5", Lolim = 0, Hilim = 1, Unit = "V" } },
+            };
+
+            var rid = db.InsertOneReturnId(FailRec(failXml, "2026-10-06 09:00:00", "1.5"));
+            Check(rid > 0, "判责: 失败记录入库取得 id");
+
+            int n1 = FctAggregator.Judgment.JudgePipeline.JudgeRecord(db, cfg, rid);
+            Check(n1 == 1, $"判责: 首次判定 1 条明细（实得 {n1}）");
+            var v1 = db.ListVerdictsForRecord(rid);
+            Check(v1.Count == 1 && v1[0].Verdict == "Product", $"判责: 首测大偏差初判 Product（实得 {v1.FirstOrDefault()?.Verdict}）");
+            Check(v1.Count == 1 && v1[0].AwaitingRetest, "判责: 初判挂等待复测标");
+            Check(v1.Count == 1 && v1[0].JudgeVersion == FctAggregator.Judgment.VerdictRules.JudgeVersion, "判责: 落库带当前规则版本");
+            Check(v1.Count == 1 && v1[0].EvidenceJson.Contains("P2"), "判责: 初判证据链含 P2");
+            Check(db.ListUnjudgedFailRecordIds().Count == 0, "判责: 判过的记录不再是未判候选");
+            Check(db.ListOpenVerdictRecordIds("SN-J1").Contains(rid), "判责: Product 判定不在复判名单之外（本例 awaiting=1 在名单内）");
+
+            // 复测 PASS 入库 → 重判 → 翻机台
+            db.UpsertTestRecord(PassMeas(passXml, "2026-10-06 14:32:00"));
+            int n2 = FctAggregator.Judgment.JudgePipeline.JudgeRecord(db, cfg, rid);
+            Check(n2 == 1, "判责: 复判正常出数");
+            var v2 = db.ListVerdictsForRecord(rid);
+            Check(v2.Count == 1 && v2[0].Verdict == "Machine",
+                $"判责: 复测 PASS 后重判翻 Machine（实得 {v2.FirstOrDefault()?.Verdict}——端到端翻转）");
+            Check(v2.Count == 1 && v2[0].EvidenceJson.Contains("E1"), "判责: 翻转后证据链含 E1");
+            Check(!v2[0].EvidenceJson.Contains("P2"), "判责: 翻转后证据链不再含 P2（交互规则落库生效）");
+            Check(v2.Count == 1 && v2[0].EvidenceJson.Contains("复测 PASS"), "判责: 证据原文可供工程师阅读");
+            Check(v2.Count == 1 && !v2[0].AwaitingRetest, "判责: 翻转后不再等待复测");
+            Check(db.ListOpenVerdictRecordIds("SN-J1").Count == 1,
+                "判责: 规格口径——非 Product 判定仍在复判名单（后续再 FAIL 时 P1 能翻转回产品）");
+            Check(!db.ListOpenVerdictRecordIds("").Any(), "判责: 空 SN 复判名单为空不扫全表");
+
+            // 复测 FAIL 同项 → 判产品
+            db.UpsertTestRecord(new TestRecord
+            {
+                StationId = "FCT1", Model = "G49", Result = "FAIL", TestDate = "20261006", Sn = "SN-J2",
+                FailReason = "KL30 超上限", BatchTimestamp = "2026-10-06 15:00:00", XmlPath = Path.Combine(dir, "j2again.xml"),
+                FailedTests = { new FailedTest { Name = "KL30", Value = "1.8", Lolim = "0", Hilim = "1" } },
+            });
+            // SN-J2 的首条：手动补一条更早的 FAIL 让链完整
+            var ridJ2 = db.InsertOneReturnId(new TestRecord
+            {
+                StationId = "FCT1", Model = "G49", Result = "FAIL", TestDate = "20261006", Sn = "SN-J2",
+                FailReason = "KL30", BatchTimestamp = "2026-10-06 09:06:00", XmlPath = Path.Combine(dir, "j2first.xml"),
+                FailedTests = { new FailedTest { Name = "KL30", Value = "1.6", Lolim = "0", Hilim = "1" } },
+            });
+            FctAggregator.Judgment.JudgePipeline.JudgeRecord(db, cfg, ridJ2);
+            var vJ2 = db.ListVerdictsForRecord(ridJ2);
+            Check(vJ2.Count == 1 && vJ2[0].Verdict == "Product" && vJ2[0].EvidenceJson.Contains("P1"),
+                $"判责: 复测仍 FAIL 同项判 Product 且证据含 P1（实得 {vJ2.FirstOrDefault()?.Verdict}）");
+
+            // UUT 中止类短路
+            var ridAbort = db.InsertOneReturnId(new TestRecord
+            {
+                StationId = "FCT1", Model = "G49", Result = "FAIL", TestDate = "20261006", Sn = "SN-AB",
+                FailReason = "UUT Status Err at 3", BatchTimestamp = "2026-10-06 10:00:00", XmlPath = Path.Combine(dir, "abort.xml"),
+                FailedTests = { new FailedTest { Name = "KL30", Value = "9", Lolim = "0", Hilim = "1" } },
+            });
+            FctAggregator.Judgment.JudgePipeline.JudgeRecord(db, cfg, ridAbort);
+            var vAb = db.ListVerdictsForRecord(ridAbort);
+            Check(vAb.Count == 1 && vAb[0].Verdict == "Aborted" && vAb[0].Confidence >= 1.0 - 1e-9,
+                $"判责: UUT Status Err 记录短路 Aborted（实得 {vAb.FirstOrDefault()?.Verdict}）");
+
+            // 无明细老记录退回 fail_reason 伪项
+            var ridBare = db.InsertOneReturnId(new TestRecord
+            {
+                StationId = "FCT1", Model = "G49", Result = "FAIL", TestDate = "20261006", Sn = "SN-BARE",
+                FailReason = "某总成失败", BatchTimestamp = "2026-10-06 10:30:00", XmlPath = Path.Combine(dir, "bare.xml"),
+            });
+            int nb = FctAggregator.Judgment.JudgePipeline.JudgeRecord(db, cfg, ridBare);
+            var vBare = db.ListVerdictsForRecord(ridBare);
+            Check(nb == 1 && vBare.Count == 1 && vBare[0].TestName == "某总成失败",
+                $"判责: 无明细老记录退回 fail_reason 伪项判 1 条（实得 {nb}）");
+
+            // PASS 记录判 0 条、不存在记录不抛
+            var ridPass = db.InsertOneReturnId(PassMeas(Path.Combine(dir, "p2.xml"), "2026-10-06 16:00:00"));
+            Check(FctAggregator.Judgment.JudgePipeline.JudgeRecord(db, cfg, ridPass) == 0, "判责: PASS 记录判 0 条");
+            Check(FctAggregator.Judgment.JudgePipeline.JudgeRecord(db, cfg, 999999) == 0, "判责: 不存在记录判 0 条不抛异常");
+
+            // 覆盖更新幂等：同一条重判不产生第二行
+            FctAggregator.Judgment.JudgePipeline.JudgeRecord(db, cfg, rid);
+            Check(db.ListVerdictsForRecord(rid).Count == 1, "判责: 重判覆盖更新不产生重复行");
+
+            // E4 窗口喂数：同测项窗口连挂计数（fail.xml 09:00 + o1 09:02 + o2 09:04 恰好 3 片，09:06 的 j2first 出窗）
+            db.InsertOneReturnId(new TestRecord
+            {
+                StationId = "FCT1", Model = "G49", Result = "FAIL", TestDate = "20261006", Sn = "SN-O1",
+                FailReason = "KL30", BatchTimestamp = "2026-10-06 09:02:00", XmlPath = Path.Combine(dir, "o1.xml"),
+                FailedTests = { new FailedTest { Name = "KL30", Value = "1.4", Lolim = "0", Hilim = "1" } },
+            });
+            db.InsertOneReturnId(new TestRecord
+            {
+                StationId = "FCT1", Model = "G49", Result = "FAIL", TestDate = "20261006", Sn = "SN-O2",
+                FailReason = "KL30", BatchTimestamp = "2026-10-06 09:04:00", XmlPath = Path.Combine(dir, "o2.xml"),
+                FailedTests = { new FailedTest { Name = "KL30", Value = "1.4", Lolim = "0", Hilim = "1" } },
+            });
+            int winCount = db.CountItemFailsInWindow("KL30", "2026-10-06 09:00:00", 5);
+            Check(winCount == 3, $"判责: ±5 分钟窗口同项连挂计数 = 3（实得 {winCount}，窗外的不计）");
+            Check(db.CountItemFailsInWindow("不存在的项", "2026-10-06 09:00:00", 5) == 0, "判责: 无此项窗口计数为 0");
+            Check(db.CountItemFailsInWindow("KL30", "", 5) == 0, "判责: 空锚点窗口计数为 0 不抛异常");
+
+            // fixture 画像喂数
+            var ridFx = db.InsertOneReturnId(new TestRecord
+            {
+                StationId = "FCT1", Model = "G49", Result = "FAIL", TestDate = "20261006", Sn = "SN-FX",
+                FixtureId = "JIG-9", FailReason = "KL30", BatchTimestamp = "2026-10-06 11:00:00", XmlPath = Path.Combine(dir, "fx.xml"),
+                FailedTests = { new FailedTest { Name = "KL30", Value = "1.4", Lolim = "0", Hilim = "1" } },
+            });
+            var (sameFx, totalFx) = db.FixtureFailProfile("JIG-9", "KL30", 0);
+            Check(sameFx >= 1 && totalFx >= 1, $"判责: fixture 画像计数（同项 {sameFx}/总 {totalFx}）");
+            var (sameExcl, _) = db.FixtureFailProfile("JIG-9", "KL30", ridFx);
+            Check(sameExcl == sameFx - 1, "判责: fixture 画像排除当前记录");
+            Check(db.FixtureFailProfile("", "KL30", 0) == (-1, -1), "判责: 空 fixture 返回哨兵不投票");
+
+            // 回填候选：未判 + 版本落后
+            var ridNever = db.InsertOneReturnId(FailRec(Path.Combine(dir, "never.xml"), "2026-10-06 12:00:00", "1.7"));
+            Check(db.ListUnjudgedFailRecordIds().Contains(ridNever), "判责: 未判 FAIL 出现在回填候选");
+            FctAggregator.Judgment.JudgePipeline.JudgeRecord(db, cfg, ridNever);
+            Check(!db.ListUnjudgedFailRecordIds().Contains(ridNever), "判责: 判过后离开回填候选");
+            using (var conn = new SqliteConnection($"Data Source={Path.Combine(dir, "j.db")}"))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = $"UPDATE fail_verdicts SET judge_version = 0 WHERE record_id = {ridNever}";
+                cmd.ExecuteNonQuery();
+            }
+            Check(db.ListStaleVerdictRecordIds(FctAggregator.Judgment.VerdictRules.JudgeVersion).Contains(ridNever),
+                "判责: judge_version 落后进入重判名单");
+            FctAggregator.Judgment.JudgePipeline.JudgeRecord(db, cfg, ridNever);
+            Check(!db.ListStaleVerdictRecordIds(FctAggregator.Judgment.VerdictRules.JudgeVersion).Contains(ridNever),
+                "判责: 重判后离开版本落后名单");
+
+            // 入队开关：judge_enabled 关闭时两个入口都拒收（自动判责整体关停，手工 CLI 不受影响）
+            var cfgOff = new AppConfig { JudgeEnabled = false };
+            using (var pipe = new FctAggregator.Judgment.JudgePipeline(db, cfgOff))
+            {
+                pipe.Enqueue(rid);
+                pipe.EnqueueRetest("SN-J1");
+                pipe.EnqueueBackfill();
+                Check(pipe.TotalEnqueued == 0, "判责: judge_enabled=false 时入队全部拒收");
+            }
+            using (var pipeOn = new FctAggregator.Judgment.JudgePipeline(db, cfg))
+            {
+                pipeOn.Enqueue(rid);
+                Check(pipeOn.TotalEnqueued >= 1, "判责: judge_enabled=true 时入队计数增长");
+            }
+            try { Directory.Delete(dir, true); } catch { }
+        }
     }
 }

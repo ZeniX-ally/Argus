@@ -95,6 +95,10 @@ static class Program
                     EnsureConsole();
                     return LearnCli.Run(rest);
 
+                case "judge":
+                    EnsureConsole();
+                    return JudgeCli.Run(rest);
+
                 case "logs":
                     EnsureConsole();
                     return LogsCli.Run(rest);
@@ -235,6 +239,7 @@ FCT 工具套件 (Argus.exe)
   Argus.exe learn --backfill [--days N]  正常态模型历史回填（learn_normal_enabled）
   Argus.exe learn --replay [--days N] [--anomaly-dates yyyy-MM-dd,...]  现场库回放三指标（复制临时库）
   Argus.exe learn --replay --synthetic  合成回放三指标（selftest 口径）
+  Argus.exe judge [--limit N] [--only-unjudged] [--dry-run]  FAIL 判责回填（补判未判 + 重判旧版规则）
   Argus.exe logs --export [zip]  导出运行日志包（debug 用）
   Argus.exe logs --tail          打印 app.log 末尾
   Argus.exe --help             本帮助
