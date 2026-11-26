@@ -2712,24 +2712,24 @@ Argus 统一发布包  v{newer}
 
             Check(bJson.Contains("\"schema\":\"2.0\""), "合并卡：仍是卡片 2.0（复用同一套构建原语）");
             Check(bJson.Contains("\"template\":\"red\""), "合并卡：header 红色（与单条 FAIL 告警同色系）");
-            Check(bJson.Contains("FAIL 批量告警 ×3"), "合并卡：标题带批量条数（×3）");
-            Check(bJson.Contains("失败项统计（2 项）"), "合并卡：失败项按去重后项数统计（2 项）");
-            Check(bJson.Contains("KL30_1 ×3"), "合并卡：同一测项跨记录合并计数（KL30_1 ×3）");
-            Check(bJson.Contains("V_5V ×1"), "合并卡：只出现一次的测项也列出（V_5V ×1）");
+            Check(bJson.Contains("批量 FAIL · 1 分钟内 3 片，集中在 KL30_1"), "合并卡：标题给判断（多久内几片、集中在哪一项）");
+            Check(bJson.Contains("哪一项在批量挂（2 项）"), "合并卡：失败项按去重后项数统计（2 项）");
+            Check(bJson.Contains("▇▇▇▇▇▇</font> 3"), "合并卡：同一测项跨记录合并计数，最多的一项满 6 格（KL30_1 3 片）");
+            Check(bJson.Contains("▇▇</font> 1") && bJson.Contains("V_5V"), "合并卡：只出现一次的测项也列出，比例条按最多一项折算（V_5V 1 片 2 格）");
             Check(bJson.Contains("SN0001") && bJson.Contains("SN0002") && bJson.Contains("SN0003"), "合并卡：明细列出各条 SN");
             Check(bJson.IndexOf("SN0001", StringComparison.Ordinal) < bJson.IndexOf("SN0002", StringComparison.Ordinal),
                 "合并卡：明细按时间升序（SN0001 早于 SN0002）");
-            Check(bJson.Contains("60s 窗口内合并 · 共 3 条 FAIL"), "合并卡：页脚交代窗口与总条数");
-            Check(bJson.Contains("×3") && bJson.Contains("2026-09-14 10:00:01"), "合并卡：失败条数与时间范围已渲染");
+            Check(bJson.Contains("60 秒内的 3 条 FAIL 合并成这一张"), "合并卡：页脚交代窗口与总条数");
+            Check(bJson.Contains("FAIL 片数") && bJson.Contains("10:00:01") && bJson.Contains("\"subtitle\""), "合并卡：片数大数字、时:分:秒明细、副标题已渲染");
 
             // 失败项超 10 项 / 记录超 10 条 → 截断提示
             var manyItems = new List<TestRecord>();
             for (int i = 0; i < 12; i++)
                 manyItems.Add(MkFail($"SN{i:D4}", "2026-09-14T11:00:00", $@"D:\R\m{i}.xml", ($"ITEM_{i:D2}", "1")));
             var manyJson = JsonSerializer.Serialize(FeishuNotifier.BuildFailBatchCard(manyItems, 60), relaxed);
-            Check(manyJson.Contains("失败项统计（12 项）") && manyJson.Contains("另有 2 项未列出"),
+            Check(manyJson.Contains("哪一项在批量挂（12 项）") && manyJson.Contains("另有 2 项未列出"),
                 "合并卡：失败项超 10 项只列前 10 并提示「另有 2 项未列出」");
-            Check(manyJson.Contains("另有 2 条未列出"), "合并卡：明细超 10 条只列前 10 并提示「另有 2 条未列出」");
+            Check(manyJson.Contains("另有 2 片未列出"), "合并卡：明细超 10 片只列前 10 并提示「另有 2 片未列出」");
 
             // 无测项明细的老记录 → 退回 fail_reason，并标注条数
             var legacy = new TestRecord
@@ -2739,7 +2739,7 @@ Argus 统一发布包  v{newer}
                 FailReason = "整体测试失败\n未生成测项明细",
             };
             var legacyJson = JsonSerializer.Serialize(FeishuNotifier.BuildFailBatchCard(new[] { legacy }, 60), relaxed);
-            Check(legacyJson.Contains("（1 条无测项明细，仅有汇总失败原因）"), "合并卡：无测项明细的记录单独标注条数");
+            Check(legacyJson.Contains("1 片没有测项明细，只有汇总失败原因"), "合并卡：无测项明细的记录单独标注条数");
             Check(legacyJson.Contains("整体测试失败 未生成测项明细"), "合并卡：老记录明细退回 fail_reason（换行压平，不破版式）");
 
             // markdown 转义：SN 里的特殊字符必须转义，否则飞书渲染破版
@@ -2879,11 +2879,11 @@ Argus 统一发布包  v{newer}
             };
             var tpJson = JsonSerializer.Serialize(FeishuNotifier.BuildTodoOverdueCard(tp), relaxed);
             Check(tpJson.Contains("\"template\":\"orange\""), "超期卡：header 橙色");
-            Check(tpJson.Contains("待办超期未闭环 ×12"), "超期卡：标题带超期总数");
-            Check(tpJson.Contains("≥3 天未闭环"), "超期卡：标注超期判定口径");
+            Check(tpJson.Contains("12 条严重待办超过 3 天没处理完"), "超期卡：标题直接给结论（条数 / 级别 / 天数）");
+            Check(tpJson.Contains("≥3 天未闭环"), "超期卡：脚注标注超期判定口径");
             Check(tpJson.Contains("严重"), "超期卡：严重度门槛转中文");
-            Check(tpJson.Contains("#7 KL30_1"), "超期卡：列出待办编号与故障项");
-            Check(tpJson.Contains("已 5 天"), "超期卡：列出已超期天数");
+            Check(tpJson.Contains("KL30_1") && tpJson.Contains("#7 · 严重"), "超期卡：列出待办编号与故障项");
+            Check(tpJson.Contains("<font color='red'>5 天</font>"), "超期卡：已过 ≥5 天标红");
             Check(tpJson.Contains("另有 11 条未列出"), "超期卡：超出展示上限时提示总数差额");
 
             var tpBad = new TodoOverduePayload
@@ -2891,8 +2891,10 @@ Argus 统一发布包  v{newer}
                 StationId = "FCT1", OverdueDays = 3, MinSeverity = "critical", TotalOverdue = 1,
                 Items = new List<MaintenanceRecord> { new() { Id = 1, FailItem = "X", CreatedAt = "坏时间" } },
             };
-            Check(JsonSerializer.Serialize(FeishuNotifier.BuildTodoOverdueCard(tpBad), relaxed).Contains("已 — 天"),
+            Check(JsonSerializer.Serialize(FeishuNotifier.BuildTodoOverdueCard(tpBad), relaxed).Contains("— 天"),
                 "超期卡：创建时间不可解析时显示「—」（不抛异常）");
+
+            RunFeishuCardV3Tests(relaxed);
 
             // —— 配置键 ——
             var opsCfgDef = new AppConfig();
@@ -6620,6 +6622,119 @@ Argus 统一发布包  v{newer}
 
         RunPageLayoutTests(PaintsOk);
         RunCockpitTests(PaintsOk);
+    }
+
+    /// <summary>v3.60.0 飞书新版卡片：标题结论 / 副标题 / 标签 / 失败项表格带偏差 / 批量判断 / 状态流转着色 / 超期表格。</summary>
+    static void RunFeishuCardV3Tests(JsonSerializerOptions relaxed)
+    {
+        Console.WriteLine("\n【v3.60.0 飞书新版卡片】标题结论 / 标签 / 表格偏差 / 批量判断 / 状态着色 / 超期表格");
+        string J(object o) => JsonSerializer.Serialize(o, relaxed);
+
+        // ── 纯函数 ──
+        Check(FeishuNotifier.SplitTestName("6.4.1.2.3 Vref_3V3(DMM)") == ("Vref_3V3(DMM)", "6.4.1.2.3")
+              && FeishuNotifier.SplitTestName("KL30_1") == ("KL30_1", "") && FeishuNotifier.SplitTestName(null) == ("", ""),
+            "新卡: 测项名拆成短名 + 编号（无编号 / 空值安全）");
+        Check(FeishuNotifier.Deviation("2.9442", "3.2", "3.4") == "↓0.256" && FeishuNotifier.Deviation("15", "13.7", "14.7") == "↑0.3"
+              && FeishuNotifier.Deviation("14", "13.7", "14.7") == "" && FeishuNotifier.Deviation("abc", "1", "2") == "",
+            "新卡: 偏差（低于下限 ↓ / 高于上限 ↑ / 限内与非数字为空）");
+        FailedTest F(string v, string lo, string hi) => new() { Name = "X", Value = v, Lolim = lo, Hilim = hi };
+        Check(FeishuNotifier.DirectionOf(new[] { F("13.3", "14.2", "14.6"), F("9.99", "14.2", "14.6") }) == "全部 ↓ 低于 14.2"
+              && FeishuNotifier.DirectionOf(new[] { F("15", "14.2", "14.6"), F("16", "14.2", "14.6") }) == "全部 ↑ 高于 14.6"
+              && FeishuNotifier.DirectionOf(new[] { F("13", "14.2", "14.6"), F("15", "14.2", "14.6") }) == "有高有低"
+              && FeishuNotifier.DirectionOf(new[] { F("0.8", "1", "1") }) == "↓ 低于 1"
+              && FeishuNotifier.DirectionOf(new[] { F("", "", "") }) == "",
+            "新卡: 偏离方向（全部偏低 / 全部偏高 / 有高有低 / 单个 / 无数值）");
+        Check(FeishuNotifier.SpanText(TimeSpan.FromSeconds(62)) == "2 分钟" && FeishuNotifier.SpanText(TimeSpan.Zero) == "1 分钟"
+              && FeishuNotifier.SpanText(TimeSpan.FromMinutes(150)) == "3 小时", "新卡: 时间跨度文案（不足 1 分钟按 1 分钟）");
+        Check(FeishuNotifier.Bar(3, 3) == "▇▇▇▇▇▇" && FeishuNotifier.Bar(1, 12) == "▇" && FeishuNotifier.Bar(5, 0) == "▇",
+            "新卡: 比例条最多 6 格、至少 1 格");
+        Check(FeishuNotifier.ElapsedText(TimeSpan.FromMinutes(193)) == "3 小时 13 分" && FeishuNotifier.ElapsedText(TimeSpan.FromMinutes(25)) == "25 分钟"
+              && FeishuNotifier.ElapsedText(TimeSpan.FromHours(52)) == "2 天 4 小时", "新卡: 用时文案");
+        Check(FeishuCardV2.Escape("<b>") == "&lt;b&gt;", "新卡: 文本里的尖括号转义（不被当成 font 标签）");
+
+        // ── ① 单条 ──
+        var r = new TestRecord
+        {
+            StationId = "FCT2", Model = "E3002781", Category = "Offline", Sn = "E3002781SMRF2WED33MY2UPQXU9PM3W", Result = "FAIL",
+            BatchTimestamp = "2026-11-26T11:02:00.953+08:00", XmlPath = @"D:\R\F_x.xml",
+        };
+        r.FailedTests.Add(new FailedTest { Name = "6.4.1.2.3 Vref_3V3(DMM)", Value = "2.9442", Lolim = "3.2", Hilim = "3.4", Unit = "V" });
+        r.FailedTests.Add(new FailedTest { Name = "6.1.2.4.2 BSW_v_Kl30UC(XCP)", Value = "12.9974", Lolim = "13.7", Hilim = "14.7" });
+        var plain = J(FeishuNotifier.BuildFailCardWith(r, null));
+        Check(plain.Contains("FAIL · Vref_3V3(DMM) 等 2 项超限") && plain.Contains("FCT2 · E3002781 · 11:02:00"),
+            "单条卡: 标题写坏了哪一项，机台 · 型号 · 时间进副标题");
+        Check(plain.Contains("\"tag\":\"table\"") && plain.Contains("↓0.256") && plain.Contains("↓0.703") && plain.Contains("6.4.1.2.3"),
+            "单条卡: 失败项表格带偏差列，编号灰字保留");
+        Check(!plain.Contains("text_tag_list") && !plain.Contains("较上一次"), "单条卡: 没有库上下文时不出标签和对照行");
+        Check(!plain.Contains("\"机台**") && !plain.Contains("**机台**"), "单条卡: 正文不再重复机台 / 型号格");
+        var ctx = new FailCardContext { Ordinal = "当日第 2/3 次" };
+        ctx.MonthByItem["6.4.1.2.3 Vref_3V3(DMM)"] = 6;
+        ctx.TodayByItem["6.4.1.2.3 Vref_3V3(DMM)"] = 3;
+        ctx.PriorByItem["6.4.1.2.3 Vref_3V3(DMM)"] = "上次 3.31（出限）";
+        var rich = J(FeishuNotifier.BuildFailCardWith(r, ctx));
+        Check(rich.Contains("Vref_3V3(DMM) 本月第 6 次") && rich.Contains("\"color\":\"red\"") && rich.Contains("当日第 2/3 次测试"),
+            "单条卡: 本月 ≥5 次标红标签、复测标签");
+        Check(rich.Contains("较上一次") && rich.Contains("上次 3.31（出限）") && rich.Contains("第 3 次 FAIL"), "单条卡: 较上一次 / 今天这一项");
+        var ctx2 = new FailCardContext();
+        ctx2.MonthByItem["6.4.1.2.3 Vref_3V3(DMM)"] = 3;
+        Check(J(FeishuNotifier.BuildFailCardWith(r, ctx2)).Contains("\"color\":\"orange\""), "单条卡: 本月 2~4 次标签为橙");
+        var noItems = new TestRecord { StationId = "FCT2", Model = "M", Sn = "S", FailReason = "整体测试失败", BatchTimestamp = "2026-11-26T08:00:00" };
+        var noJ = J(FeishuNotifier.BuildFailCardWith(noItems, null));
+        Check(noJ.Contains("FAIL · 整体测试失败") && noJ.Contains("失败原因"), "单条卡: 没有测项明细时标题用失败原因");
+
+        // ── ② 批量 ──
+        TestRecord B(string sn, string ts, params (string name, string v)[] items)
+        {
+            var x = new TestRecord { StationId = "FCT2", Model = "E3002781", Sn = sn, BatchTimestamp = ts, XmlPath = $@"D:\R\{sn}.xml" };
+            foreach (var it in items) x.FailedTests.Add(new FailedTest { Name = it.name, Value = it.v, Lolim = "14.2", Hilim = "14.6" });
+            return x;
+        }
+        var quick = new[] { B("S1", "2026-11-26T10:34:00", ("KL30", "13.3")), B("S2", "2026-11-26T10:34:20", ("KL30", "13.5")), B("S3", "2026-11-26T10:35:02", ("KL30", "9.99")) };
+        var qJ = J(FeishuNotifier.BuildFailBatchCard(quick, 60));
+        Check(qJ.Contains("疑似治具 / 设备问题") && qJ.Contains("全部 ↓ 低于 14.2") && qJ.Contains("10:34 – 10:35"),
+            "批量卡: 同项 ≥3 片且 ≤5 分钟打「疑似治具 / 设备问题」，偏离方向，副标题起止时间");
+        var slow = new[] { B("S1", "2026-11-26T08:00:00", ("KL30", "13.3")), B("S2", "2026-11-26T08:30:00", ("KL30", "13.5")), B("S3", "2026-11-26T09:00:00", ("KL30", "9.99")) };
+        var sJ = J(FeishuNotifier.BuildFailBatchCard(slow, 60));
+        Check(!sJ.Contains("疑似治具") && sJ.Contains("1 小时内 3 片"), "批量卡: 跨度超过 5 分钟不打「疑似」，标题写小时");
+        var scattered = new[] { B("S1", "2026-11-26T08:00:00", ("A", "1")), B("S2", "2026-11-26T08:00:30", ("B", "1")) };
+        Check(J(FeishuNotifier.BuildFailBatchCard(scattered, 60)).Contains("批量 FAIL · 1 分钟内 2 片\""),
+            "批量卡: 没有重复测项时标题不写「集中在」");
+
+        // ── ③ 状态变更 ──
+        var now = new DateTime(2026, 11, 26, 11, 20, 5);
+        var m = new MaintenanceRecord
+        {
+            Id = 12, StationId = "FCT2", EquipmentModel = "E3002781", FailItem = "KL30_FILT_2(DMM)", Severity = "critical",
+            Resolver = "老王", Resolution = "更换 DMM 测试线", CreatedAt = "2026-11-26 08:07:00", UpdatedAt = "2026-11-26 11:20:05",
+            EquipmentSn = "E30027818KB9X4VPW51ZLBQSJR8HLD2",
+        };
+        var st = J(FeishuNotifier.BuildStatusChangeCardWith(m, "open", "in_progress", new StatusCardContext { MonthFails = 6, LastFail = "2026-11-26 10:34:00" }, now));
+        Check(st.Contains("KL30_FILT_2(DMM) 转为持续跟踪") && st.Contains("\"template\":\"blue\"") && st.Contains("\"content\":\"→\""),
+            "状态卡: 标题写转为什么状态，蓝色，标签画出流转");
+        Check(st.Contains("从登记到现在") && st.Contains("3 小时 13 分") && st.Contains("FAIL 6 次，最近一次 10:34") && st.Contains("更换 DMM 测试线"),
+            "状态卡: 负责人 / 从登记到现在 / 措施 / 本月这一项");
+        var doneJ = J(FeishuNotifier.BuildStatusChangeCardWith(m, "in_progress", "resolved", null, now));
+        Check(doneJ.Contains("已处理完成") && doneJ.Contains("\"template\":\"green\"") && doneJ.Contains("处理用时"), "状态卡: 转为已完成用绿色、写处理用时");
+        var fresh = new MaintenanceRecord { Id = 3, FailItem = "Iq", Severity = "minor", CreatedAt = "坏时间" };
+        var fJ = J(FeishuNotifier.BuildStatusChangeCardWith(fresh, "", "open", null, now));
+        Check(fJ.Contains("Iq 已登记为待办") && fJ.Contains("未指派") && !fJ.Contains("处理措施") && !fJ.Contains("从登记到现在"),
+            "状态卡: 新登记的标题、没填措施不出该块、创建时间坏了不出用时");
+
+        // ── ④ 超期 ──
+        var p = new TodoOverduePayload
+        {
+            StationId = "FCT2", OverdueDays = 3, MinSeverity = "minor", TotalOverdue = 2,
+            Items =
+            {
+                new() { Id = 9, FailItem = "KL30", Severity = "critical", Status = "open", CreatedAt = "2026-11-20 08:07:00" },
+                new() { Id = 7, FailItem = "Iq", Severity = "major", Status = "in_progress", Resolver = "老李", CreatedAt = "2026-11-22 09:45:00" },
+            },
+        };
+        var oJ = J(FeishuNotifier.BuildTodoOverdueCardAt(p, now));
+        Check(oJ.Contains("2 条待办超过 3 天没处理完"), "超期卡: 门槛为轻微时标题不写级别");
+        Check(oJ.Contains("最久 6 天") && oJ.Contains("1 条没人负责") && oJ.Contains("老李") && oJ.Contains("<font color='orange'>4 天</font>"),
+            "超期卡: 最久天数 / 没人负责标签、负责人列、3~4 天标橙");
+        Check(oJ.Contains("「待办」页") && !oJ.Contains("「维修」页"), "超期卡: 脚注用现在的页面名「待办」");
     }
 
     /// <summary>v3.60.0 驾驶舱结构：问题卡规则 / 掉线时长 / 状态栏 / FAIL 按测项合并 / 刻度条 / 分段 / 收件箱 / 报告折叠。</summary>

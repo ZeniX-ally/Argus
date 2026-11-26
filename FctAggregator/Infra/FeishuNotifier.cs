@@ -1,8 +1,96 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace FctAggregator;
 
+/// <summary>
+/// 单条 FAIL 卡的发卡时上下文（本月次数 / 这台当日第几次 / 较上一次）。全部来自本机库，查不到就留空——
+/// 卡片照常发，只是少几行。构建函数本身是纯的（自检直接喂上下文）。
+/// </summary>
+public sealed class FailCardContext
+{
+    /// <summary>测项全名 → 本月失败次数（含本次）。</summary>
+    public Dictionary<string, int> MonthByItem = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>测项全名 → 今天失败次数（含本次）。</summary>
+    public Dictionary<string, int> TodayByItem = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>「当日第 2/3 次」；只测过一次或查不到时为空。</summary>
+    public string Ordinal = "";
+    /// <summary>测项全名 → 「上次 3.31（回到限内）」类对照。</summary>
+    public Dictionary<string, string> PriorByItem = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>发卡前查一次本机库（Database.Current）。任何一步失败都只是少一行，不影响发卡。</summary>
+    public static FailCardContext? TryLoad(TestRecord r)
+    {
+        var db = Database.Current;
+        if (db == null) return null;
+        var ctx = new FailCardContext();
+        try
+        {
+            var (from, to) = RepeatFailMonth.Range(DateTime.Today);
+            foreach (var kv in db.CountFailDetailsByName(from, to, r.StationId ?? "")) ctx.MonthByItem[kv.Key] = kv.Value;
+            var today = DateTime.Today.ToString("yyyyMMdd");
+            foreach (var kv in db.CountFailDetailsByName(today, today, r.StationId ?? "")) ctx.TodayByItem[kv.Key] = kv.Value;
+        }
+        catch (Exception ex) { Logger.Warning($"[飞书推送] 本月次数查询失败（卡片照发）: {ex.Message}"); }
+        if (string.IsNullOrWhiteSpace(r.Sn)) return ctx;
+        try
+        {
+            var place = UnitRetest.Locate(db.ListUnitRuns(r.Sn), r.XmlPath);
+            if (place.Found && place.CountOnDay > 1) ctx.Ordinal = UnitRetest.FormatOrdinal(place);
+            var order = (r.BatchTimestamp ?? "").Replace('T', ' ');
+            foreach (var t in r.FailedTests)
+            {
+                if (string.IsNullOrWhiteSpace(t.Name) || ctx.PriorByItem.ContainsKey(t.Name)) continue;
+                var prior = db.FindPriorItem(r.Sn, t.Name, r.XmlPath, order);
+                if (prior == null) continue;
+                double? cur = UnitRetest.TryNum(t.Value, out var cv) ? cv : null;
+                double? lo = UnitRetest.TryNum(t.Lolim, out var lv) ? lv : prior.Lo;
+                double? hi = UnitRetest.TryNum(t.Hilim, out var hv) ? hv : prior.Hi;
+                var text = UnitRetest.FormatItemShift(prior.ValueText, prior.Value, UnitRetest.Judge(cur, prior.Value, lo, hi));
+                if (text.Length > 0) ctx.PriorByItem[t.Name] = text;
+            }
+        }
+        catch (Exception ex) { Logger.Warning($"[飞书推送] 同台上次对照查询失败（卡片照发）: {ex.Message}"); }
+        return ctx;
+    }
+}
+
+/// <summary>状态变更卡的发卡时上下文：这一项本月 FAIL 次数与最近一次时间。</summary>
+public sealed class StatusCardContext
+{
+    public int MonthFails;
+    public string LastFail = "";
+
+    public static StatusCardContext? TryLoad(MaintenanceRecord r)
+    {
+        var db = Database.Current;
+        if (db == null || string.IsNullOrWhiteSpace(r.FailItem)) return null;
+        try
+        {
+            var (from, to) = RepeatFailMonth.Range(DateTime.Today);
+            var names = new List<string> { r.FailItem };
+            if (db.GetTodoByMaintenance(r.Id) is { } linked) names.AddRange(linked.Variants);
+            var counts = db.CountFailDetailsByName(from, to, r.StationId ?? "");
+            var ctx = new StatusCardContext
+            {
+                MonthFails = names.Distinct(StringComparer.OrdinalIgnoreCase).Sum(n => RepeatFailMonth.Lookup(counts, n)),
+            };
+            var last = names.Distinct(StringComparer.OrdinalIgnoreCase)
+                .SelectMany(n => db.ListRecentFailDetails(n, from, to, 1))
+                .OrderByDescending(f => f.Ts, StringComparer.Ordinal).FirstOrDefault();
+            if (last != null) ctx.LastFail = TimeUtil.Normalize(last.Ts) is { Length: > 0 } n2 ? n2 : last.Ts;
+            return ctx;
+        }
+        catch (Exception ex) { Logger.Warning($"[飞书推送] 状态卡本月次数查询失败（卡片照发）: {ex.Message}"); return null; }
+    }
+}
+
+/// <summary>
+/// 飞书推送（v3.60.0 新版卡片：标题说结论、机台 · 型号 · 时间进副标题、失败项表格带偏差、标签只标要注意的）。
+/// 4 张卡：FAIL 单条 / FAIL 批量 / 待办状态变更 / 待办超期；触发规则与发送链路不变。
+/// </summary>
 public static class FeishuNotifier
 {
     private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
@@ -12,9 +100,12 @@ public static class FeishuNotifier
     private const int BatchMaxItemsListed = 10;
     /// <summary>合并卡最多列出的记录明细条数。</summary>
     private const int BatchMaxRecordsListed = 10;
+    /// <summary>「疑似治具 / 设备问题」：同一测项至少几片、时间跨度至多几分钟。</summary>
+    public const int SuspectMinBoards = 3;
+    public const int SuspectMaxMinutes = 5;
 
     public static Task<FeishuSendOutcome> SendFailAlert(string webhookUrl, TestRecord record)
-        => PostCard(webhookUrl, BuildFailCard(record), record.Sn ?? "?");
+        => PostCard(webhookUrl, BuildFailCardWith(record, FailCardContext.TryLoad(record)), record.Sn ?? "?");
 
     /// <summary>FAIL 告警批量推送：**单条走原卡**（孤立失败的信息量不该被摊平），多条走合并卡。</summary>
     public static Task<FeishuSendOutcome> SendFailAlertBatch(string webhookUrl, IReadOnlyList<TestRecord> records)
@@ -26,7 +117,8 @@ public static class FeishuNotifier
     }
 
     public static Task<FeishuSendOutcome> SendStatusChangeAlert(string webhookUrl, MaintenanceRecord rec, string fromStatus, string toStatus)
-        => PostCard(webhookUrl, BuildStatusChangeCard(rec, fromStatus, toStatus), $"#{rec.Id} {rec.FailItem}");
+        => PostCard(webhookUrl, BuildStatusChangeCardWith(rec, fromStatus, toStatus, StatusCardContext.TryLoad(rec), DateTime.Now),
+            $"#{rec.Id} {rec.FailItem}");
 
     private static async Task<FeishuSendOutcome> PostCard(string webhookUrl, object card, string tag)
     {
@@ -75,13 +167,13 @@ public static class FeishuNotifier
         if (string.IsNullOrWhiteSpace(body)) return true;
         try
         {
-            using var doc = System.Text.Json.JsonDocument.Parse(body);
-            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return true;
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return true;
             if (!doc.RootElement.TryGetProperty("code", out var code)) return true;
             return code.ValueKind switch
             {
-                System.Text.Json.JsonValueKind.Number => code.TryGetInt64(out var n) && n == 0,
-                System.Text.Json.JsonValueKind.String => long.TryParse(code.GetString(), out var s) && s == 0,
+                JsonValueKind.Number => code.TryGetInt64(out var n) && n == 0,
+                JsonValueKind.String => long.TryParse(code.GetString(), out var s) && s == 0,
                 _ => true,
             };
         }
@@ -94,38 +186,160 @@ public static class FeishuNotifier
     private static string Summarize(string body)
         => string.IsNullOrWhiteSpace(body) ? "" : $"body={body[..Math.Min(160, body.Length)]}";
 
-    private static object BuildFailCard(TestRecord r)
+    // ───────────────────────── 通用小工具（纯函数，自检直接断言） ─────────────────────────
+
+    private static readonly Regex NumberPrefix = new(@"^\s*\d+(\.\d+)+\s+", RegexOptions.Compiled);
+
+    /// <summary>测项名拆成「短名 + 编号」：「6.4.1.2.3 Vref_3V3(DMM)」→（Vref_3V3(DMM), 6.4.1.2.3）。没有编号时编号为空。</summary>
+    public static (string Short, string Code) SplitTestName(string? name)
     {
-        var station = string.IsNullOrWhiteSpace(r.StationId) ? "未知机台" : r.StationId;
-        var model = string.IsNullOrWhiteSpace(r.Model) ? "—" : r.Model;
+        var s = (name ?? "").Trim();
+        var m = NumberPrefix.Match(s);
+        return m.Success ? (s[m.Length..].Trim(), m.Value.Trim()) : (s, "");
+    }
+
+    private static string Num(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);
+
+    /// <summary>偏差：低于下限「↓0.256」、高于上限「↑0.3」；在限内或不是数字给空。</summary>
+    public static string Deviation(string? value, string? lo, string? hi)
+    {
+        if (!UnitRetest.TryNum(value, out var v)) return "";
+        if (UnitRetest.TryNum(lo, out var l) && v < l) return "↓" + Num(l - v);
+        if (UnitRetest.TryNum(hi, out var h) && v > h) return "↑" + Num(v - h);
+        return "";
+    }
+
+    /// <summary>
+    /// 一组测量的偏离方向：全部低于下限「全部 ↓ 低于 14.2」/ 全部高于上限「全部 ↑ 高于 14.6」/ 有高有低；
+    /// 只有一个值时去掉「全部」；没有可比的数值给空。
+    /// </summary>
+    public static string DirectionOf(IReadOnlyCollection<FailedTest> tests)
+    {
+        int low = 0, high = 0;
+        string loText = "", hiText = "";
+        foreach (var t in tests)
+        {
+            if (!UnitRetest.TryNum(t.Value, out var v)) continue;
+            if (UnitRetest.TryNum(t.Lolim, out var l) && v < l) { low++; loText = t.Lolim.Trim(); }
+            else if (UnitRetest.TryNum(t.Hilim, out var h) && v > h) { high++; hiText = t.Hilim.Trim(); }
+        }
+        int n = low + high;
+        if (n == 0) return "";
+        var all = n > 1 ? "全部 " : "";
+        if (low == n) return $"{all}↓ 低于 {loText}";
+        if (high == n) return $"{all}↑ 高于 {hiText}";
+        return "有高有低";
+    }
+
+    /// <summary>「1 分钟」「12 分钟」「2 小时」——批量卡的时间跨度（不足 1 分钟按 1 分钟）。</summary>
+    public static string SpanText(TimeSpan span)
+    {
+        if (span < TimeSpan.Zero) span = TimeSpan.Zero;
+        if (span.TotalMinutes < 60) return $"{Math.Max(1, (int)Math.Ceiling(span.TotalMinutes))} 分钟";
+        // 「N 小时内」要往上取整（2.5 小时写 3 小时；Math.Round 是银行家舍入，会得 2）
+        return $"{(int)Math.Ceiling(span.TotalHours)} 小时";
+    }
+
+    /// <summary>字符块比例条：最多 6 格，至少 1 格。</summary>
+    public static string Bar(int count, int max) => new('▇', max <= 0 ? 1 : Math.Clamp((int)Math.Round(6.0 * count / max), 1, 6));
+
+    private static DateTime? ParseTime(string? ts)
+    {
+        var n = TimeUtil.Normalize(ts);
+        return DateTime.TryParse(n.Length > 0 ? n : ts, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : null;
+    }
+
+    private static string Clock(string? ts, bool seconds = true)
+    {
+        var d = ParseTime(ts);
+        return d == null ? "—" : d.Value.ToString(seconds ? "HH:mm:ss" : "HH:mm");
+    }
+
+    private static string Blank(string? s, string fallback = "—") => string.IsNullOrWhiteSpace(s) ? fallback : s.Trim();
+
+    // ───────────────────────── ① FAIL 单条 ─────────────────────────
+
+    /// <summary>不带库上下文的单条卡（自检 / 兼容旧调用）。</summary>
+    private static object BuildFailCard(TestRecord r) => BuildFailCardWith(r, null);
+
+    public static object BuildFailCardWith(TestRecord r, FailCardContext? ctx)
+    {
+        var station = Blank(r.StationId, "未知机台");
+        var model = Blank(r.Model);
+        var fails = r.FailedTests.Where(t => !string.IsNullOrWhiteSpace(t.Name)).ToList();
+
+        string title;
+        if (fails.Count == 0) title = $"FAIL · {Clip(r.FailReason, 30)}";
+        else
+        {
+            var first = SplitTestName(fails[0].Name).Short;
+            title = fails.Count == 1 ? $"FAIL · {first} 超限" : $"FAIL · {first} 等 {fails.Count} 项超限";
+        }
+
+        var tags = new List<(string, string)>();
+        if (ctx != null && fails.Count > 0)
+        {
+            var (name, month) = fails.Select(t => (t.Name, RepeatFailMonth.Lookup(ctx.MonthByItem, t.Name)))
+                .OrderByDescending(x => x.Item2).First();
+            if (month >= 2)
+                tags.Add(($"{SplitTestName(name).Short} 本月第 {month} 次", month >= RepeatFailMonth.Threshold ? "red" : "orange"));
+        }
+        if (ctx != null && ctx.Ordinal.Length > 0) tags.Add((ctx.Ordinal + "测试", "neutral"));
 
         var elements = new List<object>
         {
-            FeishuCardV2.FieldRow(("机台", station), ("型号", model)),
-            FeishuCardV2.FieldRow(("位置", r.Category), ("时间", FmtTime(r.BatchTimestamp))),
-            FeishuCardV2.Md($"**产品 SN**\n{FeishuCardV2.Escape(r.Sn ?? "—")}"),
+            FeishuCardV2.Kv("产品 SN", FeishuCardV2.Escape(Blank(r.Sn))),
         };
 
-        if (r.FailedTests.Count > 0)
+        if (fails.Count > 0)
         {
-            elements.Add(FeishuCardV2.Hr());
-            elements.Add(FeishuCardV2.Md($"**失败项 ×{r.FailedTests.Count}**", heading: true));
-            elements.Add(FeishuCardV2.Md(BuildFailItems(r)));
+            var rows = fails.Select(t =>
+            {
+                var (shortName, code) = SplitTestName(t.Name);
+                var unit = string.IsNullOrWhiteSpace(t.Unit) ? "" : " " + FeishuCardV2.Escape(t.Unit);
+                var spec = string.IsNullOrWhiteSpace(t.Lolim) && string.IsNullOrWhiteSpace(t.Hilim)
+                    ? "—" : $"{FeishuCardV2.Escape(t.Lolim)} ~ {FeishuCardV2.Escape(t.Hilim)}";
+                var dev = Deviation(t.Value, t.Lolim, t.Hilim);
+                return new Dictionary<string, string>
+                {
+                    ["item"] = FeishuCardV2.Escape(shortName) + (code.Length > 0 ? "\n" + FeishuCardV2.Grey(code) : ""),
+                    ["value"] = string.IsNullOrWhiteSpace(t.Value) ? "—" : FeishuCardV2.Red(FeishuCardV2.Escape(t.Value) + unit),
+                    ["spec"] = FeishuCardV2.Grey(spec),
+                    ["dev"] = dev.Length > 0 ? FeishuCardV2.Red(dev) : "—",
+                };
+            }).ToList();
+            elements.Add(FeishuCardV2.Table(new[]
+            {
+                new FeishuCardV2.Col("item", "测项"), new FeishuCardV2.Col("value", "测量值", "right", "96px"),
+                new FeishuCardV2.Col("spec", "规格", "left", "96px"), new FeishuCardV2.Col("dev", "偏差", "right", "80px"),
+            }, rows));
         }
         else if (!string.IsNullOrWhiteSpace(r.FailReason))
+            elements.Add(FeishuCardV2.Kv("失败原因", FeishuCardV2.Escape(Clip(r.FailReason, 200))));
+
+        if (ctx != null && fails.Count > 0)
         {
-            elements.Add(FeishuCardV2.Hr());
-            elements.Add(FeishuCardV2.Md($"**失败项**\n{FeishuCardV2.Escape(r.FailReason)}"));
+            var cells = new List<(string, string)>();
+            var firstWithPrior = fails.FirstOrDefault(t => ctx.PriorByItem.ContainsKey(t.Name));
+            if (firstWithPrior != null)
+                cells.Add(("较上一次", $"{FeishuCardV2.Escape(SplitTestName(firstWithPrior.Name).Short)} {FeishuCardV2.Escape(ctx.PriorByItem[firstWithPrior.Name])}"));
+            var today = RepeatFailMonth.Lookup(ctx.TodayByItem, fails[0].Name);
+            if (today > 0) cells.Add(("今天这一项", $"第 {today} 次 FAIL"));
+            if (cells.Count > 0) elements.Add(FeishuCardV2.KvRow(false, cells.ToArray()));
         }
 
-        elements.Add(FeishuCardV2.Hr());
-        elements.Add(FeishuCardV2.Note($"文件 {Path.GetFileName(r.XmlPath)}"));
+        var file = Path.GetFileName(r.XmlPath ?? "");
+        elements.Add(FeishuCardV2.Note($"{Blank(r.Category, "")}{(string.IsNullOrWhiteSpace(r.Category) ? "" : " · ")}{file}　在 Argus「FAIL」页搜 SN 可看完整报告"));
 
-        return FeishuCardV2.Root($"{station} · {model} · FAIL 告警", "red", elements, bannerImgKey: AppConfig.Instance.BannerImgKeyFor("red"));
+        return FeishuCardV2.Root(title, "red", elements,
+            subtitle: $"{station} · {model} · {Clock(r.BatchTimestamp)}",
+            bannerImgKey: AppConfig.Instance.BannerImgKeyFor("red"), tags: tags);
     }
 
-    /// <summary>FAIL 合并卡：一个窗口内多条 FAIL 合成一张，按失败项聚合计数 + 明细截断。
-    /// 用于批量不良（治具故障连挂几十片）场景，替代原来「一条 FAIL 一张卡」的刷屏行为。</summary>
+    // ───────────────────────── ② FAIL 批量 ─────────────────────────
+
+    /// <summary>FAIL 合并卡：一个窗口内多条 FAIL 合成一张——标题直接给判断（多久内几片、集中在哪一项），
+    /// 三个大数字（片数 / 时间跨度 / 涉及测项），测项表（片数比例条 + 偏离方向），每片表（时间 / SN / 失败）。</summary>
     public static object BuildFailBatchCard(IReadOnlyList<TestRecord> recs, int windowSec)
     {
         if (recs == null || recs.Count == 0) throw new ArgumentException("批量卡至少需要 1 条记录", nameof(recs));
@@ -135,68 +349,89 @@ public static class FeishuNotifier
         var station = Summarize(stations, "未知机台", "台");
         var model = Summarize(models, "—", "个");
 
-        var times = recs.Select(r => FmtTime(r.BatchTimestamp)).Where(t => t != "—").OrderBy(t => t, StringComparer.Ordinal).ToList();
-        var range = times.Count == 0 ? "—"
-            : times[0] == times[^1] ? times[0]
-            : $"{times[0]} ~ {times[^1]}";
+        var times = recs.Select(r => ParseTime(r.BatchTimestamp)).Where(t => t != null).Select(t => t!.Value).OrderBy(t => t).ToList();
+        var span = times.Count >= 2 ? times[^1] - times[0] : TimeSpan.Zero;
+        var spanText = SpanText(span);
+        var range = times.Count == 0 ? "—" : times[0].ToString("HH:mm") == times[^1].ToString("HH:mm")
+            ? times[0].ToString("HH:mm") : $"{times[0]:HH:mm} – {times[^1]:HH:mm}";
 
-        var elements = new List<object>
-        {
-            FeishuCardV2.FieldRow(("机台", station), ("型号", model)),
-            FeishuCardV2.FieldRow(("失败条数", $"×{recs.Count}"), ("时间范围", range)),
-        };
-
-        // 失败项聚合：同一测项在多片板上重复失败 → 合并计数，一眼看出「哪个项在批量挂」
-        var itemCount = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        // 测项聚合：同一测项在多片板上重复失败 → 片数 + 偏离方向
+        var byItem = new Dictionary<string, List<FailedTest>>(StringComparer.OrdinalIgnoreCase);
         var noDetail = 0;
         foreach (var r in recs)
         {
-            if (r.FailedTests.Count > 0)
+            if (r.FailedTests.Count == 0) { noDetail++; continue; }
+            foreach (var t in r.FailedTests.Where(t => !string.IsNullOrWhiteSpace(t.Name)))
             {
-                foreach (var t in r.FailedTests)
-                    if (!string.IsNullOrWhiteSpace(t.Name))
-                        itemCount[t.Name] = itemCount.GetValueOrDefault(t.Name) + 1;
+                if (!byItem.TryGetValue(t.Name, out var list)) byItem[t.Name] = list = new List<FailedTest>();
+                list.Add(t);
             }
-            else noDetail++;
         }
+        var ranked = byItem.OrderByDescending(kv => kv.Value.Count).ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).ToList();
+        var top = ranked.FirstOrDefault();
+        bool concentrated = top.Value is { Count: >= 2 };
+        var title = concentrated
+            ? $"批量 FAIL · {spanText}内 {recs.Count} 片，集中在 {SplitTestName(top.Key).Short}"
+            : $"批量 FAIL · {spanText}内 {recs.Count} 片";
 
-        if (itemCount.Count > 0)
+        var tags = new List<(string, string)>();
+        if (top.Value is { Count: >= SuspectMinBoards } && span <= TimeSpan.FromMinutes(SuspectMaxMinutes))
+            tags.Add(("疑似治具 / 设备问题", "red"));
+        if (byItem.Count > 0) tags.Add(($"{byItem.Count} 个测项", "neutral"));
+        if (stations.Count > 1) tags.Add(($"{stations.Count} 台机台", "neutral"));
+
+        var elements = new List<object>
         {
-            elements.Add(FeishuCardV2.Hr());
-            elements.Add(FeishuCardV2.Md($"**失败项统计（{itemCount.Count} 项）**", heading: true));
-            var top = itemCount
-                .OrderByDescending(kv => kv.Value)
-                .ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
-                .Take(BatchMaxItemsListed)
-                .ToList();
-            var sb = new StringBuilder();
-            foreach (var kv in top) sb.AppendLine($"▸ {FeishuCardV2.Escape(kv.Key)} ×{kv.Value}");
-            if (itemCount.Count > top.Count) sb.AppendLine($"… 另有 {itemCount.Count - top.Count} 项未列出");
-            elements.Add(FeishuCardV2.Md(sb.ToString().TrimEnd()));
-        }
+            FeishuCardV2.KvRow(true,
+                ("FAIL 片数", FeishuCardV2.Red(recs.Count.ToString())),
+                ("时间跨度", spanText),
+                ("涉及测项", byItem.Count.ToString())),
+        };
 
+        if (ranked.Count > 0)
+        {
+            elements.Add(FeishuCardV2.Md(FeishuCardV2.Grey($"哪一项在批量挂（{byItem.Count} 项）")));
+            int max = ranked[0].Value.Count;
+            var rows = ranked.Take(BatchMaxItemsListed).Select(kv =>
+            {
+                var bar = Bar(kv.Value.Count, max);
+                var dir = DirectionOf(kv.Value);
+                return new Dictionary<string, string>
+                {
+                    ["item"] = FeishuCardV2.Escape(SplitTestName(kv.Key).Short),
+                    ["n"] = (kv.Value.Count >= 2 ? FeishuCardV2.Red(bar) : FeishuCardV2.Grey(bar)) + $" {kv.Value.Count}",
+                    ["dir"] = dir.Length == 0 ? "—" : dir == "有高有低" ? FeishuCardV2.Color(dir, "orange") : FeishuCardV2.Red(dir),
+                };
+            }).ToList();
+            elements.Add(FeishuCardV2.Table(new[]
+            {
+                new FeishuCardV2.Col("item", "测项"), new FeishuCardV2.Col("n", "片数", "left", "96px"), new FeishuCardV2.Col("dir", "偏差"),
+            }, rows));
+            if (ranked.Count > BatchMaxItemsListed)
+                elements.Add(FeishuCardV2.Md(FeishuCardV2.Grey($"另有 {ranked.Count - BatchMaxItemsListed} 项未列出")));
+        }
         if (noDetail > 0)
-            elements.Add(FeishuCardV2.Md($"（{noDetail} 条无测项明细，仅有汇总失败原因）"));
+            elements.Add(FeishuCardV2.Md(FeishuCardV2.Grey($"{noDetail} 片没有测项明细，只有汇总失败原因")));
 
-        elements.Add(FeishuCardV2.Hr());
-        elements.Add(FeishuCardV2.Md("**明细**", heading: true));
-        var detail = new StringBuilder();
-        foreach (var r in recs.Take(BatchMaxRecordsListed))
+        elements.Add(FeishuCardV2.Md(FeishuCardV2.Grey("每一片")));
+        var boards = recs.Take(BatchMaxRecordsListed).Select(r => new Dictionary<string, string>
         {
-            var sn = FeishuCardV2.Escape(string.IsNullOrWhiteSpace(r.Sn) ? "—" : r.Sn);
-            var what = r.FailedTests.Count > 0
-                ? $"{r.FailedTests.Count} 项"
-                : FeishuCardV2.Escape(Clip(r.FailReason, 20));
-            detail.AppendLine($"▸ {sn} · {FmtTime(r.BatchTimestamp)} · {what}");
-        }
-        if (recs.Count > BatchMaxRecordsListed) detail.AppendLine($"… 另有 {recs.Count - BatchMaxRecordsListed} 条未列出");
-        elements.Add(FeishuCardV2.Md(detail.ToString().TrimEnd()));
+            ["time"] = Clock(r.BatchTimestamp),
+            ["sn"] = FeishuCardV2.Escape(Blank(r.Sn)) + (stations.Count > 1 ? " " + FeishuCardV2.Grey(FeishuCardV2.Escape(Blank(r.StationId))) : ""),
+            ["what"] = r.FailedTests.Count > 0 ? $"{r.FailedTests.Count} 项" : FeishuCardV2.Escape(Clip(r.FailReason, 20)),
+        }).ToList();
+        elements.Add(FeishuCardV2.Table(new[]
+        {
+            new FeishuCardV2.Col("time", "时间", "left", "80px"), new FeishuCardV2.Col("sn", "SN"), new FeishuCardV2.Col("what", "失败", "right", "80px"),
+        }, boards));
+        if (recs.Count > BatchMaxRecordsListed)
+            elements.Add(FeishuCardV2.Md(FeishuCardV2.Grey($"另有 {recs.Count - BatchMaxRecordsListed} 片未列出")));
 
-        elements.Add(FeishuCardV2.Hr());
-        elements.Add(FeishuCardV2.Note($"{windowSec}s 窗口内合并 · 共 {recs.Count} 条 FAIL"));
+        elements.Add(FeishuCardV2.Note($"{windowSec} 秒内的 {recs.Count} 条 FAIL 合并成这一张，最多列 {BatchMaxItemsListed} 项、{BatchMaxRecordsListed} 片。在 Argus「FAIL」页按测项看每次测量值。"));
 
-        return FeishuCardV2.Root($"{station} · {model} · FAIL 批量告警 ×{recs.Count}", "red", elements,
-            bannerImgKey: AppConfig.Instance.BannerImgKeyFor("red"));
+        return FeishuCardV2.Root(title, "red", elements,
+            subtitle: $"{station} · {model} · {range}",
+            bannerImgKey: AppConfig.Instance.BannerImgKeyFor("red"), tags: tags);
     }
 
     /// <summary>去重保序（卡面「机台/型号」列用）。</summary>
@@ -229,100 +464,130 @@ public static class FeishuNotifier
         return t.Length <= max ? t : t[..max] + "…";
     }
 
+    // ───────────────────────── ③ 待办状态变更 ─────────────────────────
+
     private static object BuildStatusChangeCard(MaintenanceRecord r, string fromStatus, string toStatus)
+        => BuildStatusChangeCardWith(r, fromStatus, toStatus, null, DateTime.Now);
+
+    /// <summary>「从登记到现在」：3 小时 13 分 / 2 天 4 小时 / 25 分钟。</summary>
+    public static string ElapsedText(TimeSpan t)
     {
-        var station = string.IsNullOrWhiteSpace(r.StationId) ? "未知机台" : r.StationId;
-        var model = string.IsNullOrWhiteSpace(r.EquipmentModel) ? "—" : r.EquipmentModel;
-        var fromZh = string.IsNullOrEmpty(fromStatus) ? "新登记" : MaintenanceMeta.ZhOf(fromStatus);
-        var toZh = MaintenanceMeta.ZhOf(toStatus);
-
-        var elements = new List<object>
-        {
-            FeishuCardV2.FieldRow(("机台", station), ("型号", model)),
-            FeishuCardV2.FieldRow(("状态变更", $"{fromZh} → {toZh}"), ("严重度", MaintenanceMeta.SeverityZhOf(r.Severity))),
-            FeishuCardV2.Md($"**故障项**\n{FeishuCardV2.Escape(string.IsNullOrWhiteSpace(r.FailItem) ? "—" : r.FailItem)}"),
-        };
-
-        if (!string.IsNullOrWhiteSpace(r.EquipmentSn))
-            elements.Add(FeishuCardV2.Md($"**产品 SN**\n{FeishuCardV2.Escape(r.EquipmentSn)}"));
-
-        if (!string.IsNullOrWhiteSpace(r.Resolver) || !string.IsNullOrWhiteSpace(r.Resolution))
-        {
-            elements.Add(FeishuCardV2.Hr());
-            elements.Add(FeishuCardV2.Md("**处理信息**", heading: true));
-            var sb = new StringBuilder();
-            if (!string.IsNullOrWhiteSpace(r.Resolver)) sb.AppendLine($"维修人: {FeishuCardV2.Escape(r.Resolver)}");
-            if (!string.IsNullOrWhiteSpace(r.Resolution)) sb.AppendLine($"措施: {FeishuCardV2.Escape(r.Resolution)}");
-            elements.Add(FeishuCardV2.Md(sb.ToString().TrimEnd()));
-        }
-
-        elements.Add(FeishuCardV2.Hr());
-        elements.Add(FeishuCardV2.Note($"记录 #{r.Id} · 更新时间 {FmtTime(r.UpdatedAt)}"));
-
-        return FeishuCardV2.Root($"{station} · {model} · 待办状态变更", "blue", elements, bannerImgKey: AppConfig.Instance.BannerImgKeyFor("blue"));
+        if (t < TimeSpan.Zero) t = TimeSpan.Zero;
+        if (t.TotalMinutes < 60) return $"{Math.Max(1, (int)t.TotalMinutes)} 分钟";
+        if (t.TotalHours < 24) return t.Minutes == 0 ? $"{(int)t.TotalHours} 小时" : $"{(int)t.TotalHours} 小时 {t.Minutes} 分";
+        return t.Hours == 0 ? $"{(int)t.TotalDays} 天" : $"{(int)t.TotalDays} 天 {t.Hours} 小时";
     }
 
-    // ───────────────────────── 运维告警（待办超期） ─────────────────────────
+    private static string SeverityColor(string? sev) => sev switch
+    {
+        "critical" => "red",
+        "major" => "orange",
+        _ => "neutral",
+    };
+
+    public static object BuildStatusChangeCardWith(MaintenanceRecord r, string fromStatus, string toStatus, StatusCardContext? ctx, DateTime now)
+    {
+        var station = Blank(r.StationId, "未知机台");
+        var model = Blank(r.EquipmentModel);
+        var item = Blank(r.FailItem);
+        var to = MaintenanceMeta.Normalize(toStatus);
+        var toZh = MaintenanceMeta.ZhOf(to);
+        var fromZh = string.IsNullOrEmpty(fromStatus) ? "新登记" : MaintenanceMeta.ZhOf(fromStatus);
+        bool done = to == MaintenanceMeta.DoneStatus;
+
+        var title = done ? $"{item} 已处理完成"
+            : string.IsNullOrEmpty(fromStatus) ? $"{item} 已登记为{toZh}"
+            : $"{item} 转为{toZh}";
+
+        var tags = new List<(string, string)>
+        {
+            (fromZh, "neutral"), ("→", "neutral"), (toZh, done ? "green" : "blue"),
+        };
+        if (!done) tags.Add((MaintenanceMeta.SeverityZhOf(r.Severity), SeverityColor(r.Severity)));
+
+        var whoCell = ("负责人", FeishuCardV2.Escape(Blank(r.Resolver, "未指派")));
+        var created = ParseTime(r.CreatedAt);
+        var elements = new List<object>
+        {
+            created != null
+                ? FeishuCardV2.KvRow(false, whoCell, (done ? "处理用时" : "从登记到现在", ElapsedText(now - created.Value)))
+                : FeishuCardV2.KvRow(false, whoCell),
+        };
+        if (!string.IsNullOrWhiteSpace(r.Resolution))
+            elements.Add(FeishuCardV2.Kv("处理措施", FeishuCardV2.Escape(r.Resolution.Trim())));
+        if (!string.IsNullOrWhiteSpace(r.FailReason))
+            elements.Add(FeishuCardV2.Kv("故障描述", FeishuCardV2.Escape(r.FailReason.Trim())));
+        if (!done && ctx is { MonthFails: > 0 })
+            elements.Add(FeishuCardV2.Kv("本月这一项",
+                $"FAIL {ctx.MonthFails} 次" + (ctx.LastFail.Length >= 16 ? $"，最近一次 {Clock(ctx.LastFail, seconds: false)}" : "")));
+
+        var note = $"记录 #{r.Id}";
+        if (!string.IsNullOrWhiteSpace(r.EquipmentSn)) note += $"　关联 SN {r.EquipmentSn.Trim()}";
+        elements.Add(FeishuCardV2.Note(note));
+
+        var when = ParseTime(r.UpdatedAt) ?? now;
+        var template = done ? "green" : "blue";
+        return FeishuCardV2.Root(title, template, elements,
+            subtitle: $"{station} · {model} · {when:HH:mm}",
+            bannerImgKey: AppConfig.Instance.BannerImgKeyFor(template), tags: tags);
+    }
+
+    // ───────────────────────── ④ 待办超期 ─────────────────────────
 
     public static Task<FeishuSendOutcome> SendTodoOverdueAlert(string webhookUrl, TodoOverduePayload p)
         => PostCard(webhookUrl, BuildTodoOverdueCard(p), $"{p.StationId} 待办超期 {p.TotalOverdue}");
 
-    /// <summary>待办超期卡：橙色。一天最多一张（汇总，不是每单一张）。</summary>
-    public static object BuildTodoOverdueCard(TodoOverduePayload p)
+    /// <summary>待办超期卡：橙色，一天最多一张。标题直接给结论，表格列故障项 / 状态 / 负责人 / 已过天数。</summary>
+    public static object BuildTodoOverdueCard(TodoOverduePayload p) => BuildTodoOverdueCardAt(p, DateTime.Now);
+
+    public static object BuildTodoOverdueCardAt(TodoOverduePayload p, DateTime now)
     {
-        var elements = new List<object>
-        {
-            FeishuCardV2.FieldRow(("机台", p.StationId), ("超期条数", $"{p.TotalOverdue} 条")),
-            FeishuCardV2.FieldRow(("超期判定", $"≥{p.OverdueDays} 天未闭环"),
-                ("严重度门槛", MaintenanceMeta.SeverityZhOf(p.MinSeverity))),
-        };
+        var sevZh = MaintenanceMeta.SeverityZhOf(p.MinSeverity);
+        // 门槛是「轻微」时等于不过滤严重度，标题就不写级别
+        var level = p.MinSeverity is "critical" or "major" ? sevZh : "";
+        var title = $"{p.TotalOverdue} 条{level}待办超过 {p.OverdueDays} 天没处理完";
 
-        elements.Add(FeishuCardV2.Hr());
-        elements.Add(FeishuCardV2.Md("**超期待办**", heading: true));
-        var sb = new StringBuilder();
-        foreach (var m in p.Items)
-        {
-            var days = DaysSince(m.CreatedAt);
-            sb.AppendLine($"▸ #{m.Id} {FeishuCardV2.Escape(Clip(m.FailItem, 24))} · " +
-                          $"{MaintenanceMeta.SeverityZhOf(m.Severity)} · {MaintenanceMeta.ZhOf(MaintenanceMeta.Normalize(m.Status))} · " +
-                          $"已 {days} 天");
-        }
-        if (p.TotalOverdue > p.Items.Count)
-            sb.AppendLine($"… 另有 {p.TotalOverdue - p.Items.Count} 条未列出");
-        elements.Add(FeishuCardV2.Md(sb.ToString().TrimEnd()));
+        var ages = p.Items.Select(m => DaysSinceAt(m.CreatedAt, now)).ToList();
+        int unassigned = p.Items.Count(m => string.IsNullOrWhiteSpace(m.Resolver));
+        var tags = new List<(string, string)>();
+        var known = ages.Where(a => a >= 0).ToList();
+        if (known.Count > 0) tags.Add(($"最久 {known.Max()} 天", "orange"));
+        if (unassigned > 0) tags.Add(($"{unassigned} 条没人负责", "neutral"));
 
-        elements.Add(FeishuCardV2.Hr());
-        elements.Add(FeishuCardV2.Note("请到「维修」页处理或调整状态；本卡每天最多推送一次。"));
-        return FeishuCardV2.Root($"{p.StationId} · 待办超期未闭环 ×{p.TotalOverdue}", "orange", elements,
-            bannerImgKey: AppConfig.Instance.BannerImgKeyFor("orange"));
+        var rows = p.Items.Select((m, i) =>
+        {
+            var age = ages[i];
+            var ageText = age < 0 ? "— 天" : $"{age} 天";
+            return new Dictionary<string, string>
+            {
+                ["item"] = FeishuCardV2.Escape(Clip(m.FailItem, 30)) + "\n" + FeishuCardV2.Grey($"#{m.Id} · {MaintenanceMeta.SeverityZhOf(m.Severity)}"),
+                ["status"] = MaintenanceMeta.ZhOf(MaintenanceMeta.Normalize(m.Status)),
+                ["who"] = string.IsNullOrWhiteSpace(m.Resolver) ? FeishuCardV2.Grey("未指派") : FeishuCardV2.Escape(m.Resolver.Trim()),
+                ["age"] = age >= 5 ? FeishuCardV2.Red(ageText) : age >= 0 ? FeishuCardV2.Color(ageText, "orange") : ageText,
+            };
+        }).ToList();
+
+        var elements = new List<object>();
+        if (rows.Count > 0)
+            elements.Add(FeishuCardV2.Table(new[]
+            {
+                new FeishuCardV2.Col("item", "故障项"), new FeishuCardV2.Col("status", "状态", "left", "80px"),
+                new FeishuCardV2.Col("who", "负责人", "left", "80px"), new FeishuCardV2.Col("age", "已过", "right", "80px"),
+            }, rows));
+        var more = p.TotalOverdue > p.Items.Count ? $"另有 {p.TotalOverdue - p.Items.Count} 条未列出。" : "";
+        elements.Add(FeishuCardV2.Note($"{more}到 Argus「待办」页处理或改状态；这张卡每天最多一次，阈值：{(level.Length > 0 ? level + "且 " : "")}≥{p.OverdueDays} 天未闭环。"));
+
+        return FeishuCardV2.Root(title, "orange", elements,
+            subtitle: $"{Blank(p.StationId, "未知机台")} · {now:MM-dd HH:mm} 每日检查",
+            bannerImgKey: AppConfig.Instance.BannerImgKeyFor("orange"), tags: tags);
     }
 
-    /// <summary>创建时间距今天数（不可解析时给「—」，不抛异常）。</summary>
-    private static string DaysSince(string? createdAt)
+    /// <summary>创建时间距 now 的天数；不可解析返回 -1。</summary>
+    private static int DaysSinceAt(string? createdAt, DateTime now)
     {
-        if (string.IsNullOrWhiteSpace(createdAt)) return "—";
-        if (!DateTime.TryParse(createdAt, out var d)) return "—";
-        var days = (int)(DateTime.Now - d).TotalDays;
-        return days < 0 ? "0" : days.ToString();
-    }
-
-    private static string BuildFailItems(TestRecord r)
-    {
-        var sb = new StringBuilder();
-        foreach (var t in r.FailedTests)
-        {
-            // 审计 M14：XML 值可含 markdown 特殊字符——Value/Unit/Lolim/Hilim 全部过 Escape（Name 原已过）
-            var val = string.IsNullOrWhiteSpace(t.Value) ? "" : $" = {FeishuCardV2.Escape(t.Value)}{FeishuCardV2.Escape(t.Unit)}";
-            var spec = string.IsNullOrWhiteSpace(t.Lolim) && string.IsNullOrWhiteSpace(t.Hilim)
-                ? "" : $"（规格 {FeishuCardV2.Escape(t.Lolim)} ~ {FeishuCardV2.Escape(t.Hilim)}）";
-            sb.AppendLine($"▸ {FeishuCardV2.Escape(t.Name)}{val} {spec}".Trim());
-        }
-        return sb.ToString().TrimEnd();
-    }
-
-    private static string FmtTime(string? ts)
-    {
-        var n = TimeUtil.Normalize(ts);
-        return n.Length == 0 ? "—" : n;
+        var d = ParseTime(createdAt);
+        if (d == null) return -1;
+        var days = (int)(now - d.Value).TotalDays;
+        return days < 0 ? 0 : days;
     }
 }
