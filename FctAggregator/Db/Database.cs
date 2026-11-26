@@ -3065,7 +3065,7 @@ public sealed partial class Database
         cmd.ExecuteNonQuery();
     }
 
-    public int SyncTodoItems(int scanDays = 30)
+    public int SyncTodoItems(int scanDays = 30, int quietAutoCloseDays = 0)
     {
         if (scanDays < 1) scanDays = 1;
         var cutoff = DateTime.Today.AddDays(-scanDays).ToString("yyyyMMdd");
@@ -3232,6 +3232,7 @@ public sealed partial class Database
         }
 
         ReconcileTodoStates(conn);
+        if (quietAutoCloseDays > 0) AutoCloseQuietTodos(conn, quietAutoCloseDays);
         return created;
     }
 
@@ -3245,6 +3246,43 @@ public sealed partial class Database
     }
 
     internal static string NormalizeTs(string ts) => TimeUtil.Normalize(ts);
+
+    /// <summary>v3.66.0 待办自动关闭：未确认待办连续 quietDays 天没有新发 FAIL → 转「已完成」。
+    /// 幂等：maintenance_id 保持 NULL（区别于人工闭环），resolved_at 取执行时刻；复发由
+    /// ReconcileTodoStates 第四条（last_seen > resolved_at）自动重开——关闭不是终点。
+    /// 每小时最多扫一遍（app_meta 节流），防止 FAIL 高频日逐条记录触发全表扫描。
+    /// 刚登记/刚被人工动过的（updated_at 不足 1 天）不关——给人工处置留观察窗，防抖。
+    /// 注意：必须在 ReconcileTodoStates 之后跑——先让复发重开生效，再评估剩余 pending 是否该关。</summary>
+    private void AutoCloseQuietTodos(SqliteConnection conn, int quietDays)
+    {
+        const string ThrottleKey = "todo_autoclose_last_hour";
+        var hourNow = DateTime.Now.ToString("yyyy-MM-dd HH");
+        if (GetMeta(conn, ThrottleKey) == hourNow) return;
+        var quietCutoff = DateTime.Now.AddDays(-quietDays).ToString("yyyy-MM-dd HH:mm:ss");
+        var graceCutoff = DateTime.Now.AddDays(-1).ToString("yyyy-MM-dd HH:mm:ss");
+        int closed;
+        using (var tx = conn.BeginTransaction())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+                UPDATE todo_items
+                   SET state='resolved',
+                       resolved_at=datetime('now','localtime'),
+                       updated_at=datetime('now','localtime')
+                 WHERE state='pending'
+                   AND COALESCE(last_seen,'') <> ''
+                   AND last_seen < @quiet
+                   AND COALESCE(updated_at,'') < @grace";
+            cmd.Parameters.AddWithValue("@quiet", quietCutoff);
+            cmd.Parameters.AddWithValue("@grace", graceCutoff);
+            closed = cmd.ExecuteNonQuery();
+            SetMeta(conn, ThrottleKey, hourNow, tx);
+            tx.Commit();
+        }
+        if (closed > 0)
+            Logger.Info($"[待办] 自动关闭 {closed} 条（连续 {quietDays} 天无新发 FAIL；复发会自动重开）");
+    }
 
     private static void ReconcileTodoStates(SqliteConnection conn)
     {
@@ -4034,6 +4072,12 @@ public class TodoItem
     public string State = "pending";
     /// <summary>本自然月失败明细次数（看板加载时填入，不入库）。</summary>
     public int MonthCount;
+    /// <summary>判定方向票数（v3.66.0，看板加载时按近 90 天填入，不入库）：机台/产品/中止/不确定。
+    /// 全零 = 没判过或没数据，界面不出签。</summary>
+    public int VerdictMachine, VerdictProduct, VerdictAborted, VerdictUncertain;
+    public int VerdictTotal => VerdictMachine + VerdictProduct + VerdictAborted + VerdictUncertain;
+    /// <summary>判定方向签的组级方向（与 FAIL 页同一条多数派规则）。</summary>
+    public Judgment.VerdictKind VerdictKindOf => Judgment.VerdictView.KindFromCounts(VerdictMachine, VerdictProduct, VerdictAborted);
 
     public string PriorityZh => TodoGrouping.PriorityZhOf(SortCount);
 }

@@ -160,7 +160,7 @@ public class MaintenanceBoard : Panel
     private static List<TodoItem> LoadTodosFor(Engine engine, DateTime? from, DateTime? to)
     {
         // D5：不再吞异常返空——空列表会被误读为「没有待办」；抛给 LoadSnapshot 标记「加载失败」
-        engine.Db.SyncTodoItems(AppConfig.Instance.TodoScanDays);
+        engine.Db.SyncTodoItems(AppConfig.Instance.TodoScanDays, AppConfig.Instance.TodoAutoCloseQuietDays);
         var list = engine.Db.ListTodoView(from, to);
         try
         {
@@ -168,6 +168,28 @@ public class MaintenanceBoard : Panel
             RepeatFailMonth.Apply(list, engine.Db.CountFailDetailsByName(monthFrom, monthTo));
         }
         catch (Exception ex) { Logger.Warning($"[待办] 本月失败次数标注失败: {ex.Message}"); }
+        // v3.66.0 判定方向票：按近 90 天的 fail_verdicts × 全部 variants 汇总，喂给卡片方向签。
+        // 查失败只丢签不丢卡——待办看板本体永远照显。
+        try
+        {
+            var since = DateTime.Today.AddDays(-89).ToString("yyyy-MM-dd") + " 00:00:00";
+            var names = list.SelectMany(t => t.Variants).Concat(list.Select(t => t.Title));
+            var counts = engine.Db.VerdictSummaryByTestName(names, since);
+            foreach (var t in list)
+            {
+                // 去重：title 常与某个 variant 同名（仅大小写/空格差异），不去重会把同一批票记两遍
+                var keys = new HashSet<string>(t.Variants, StringComparer.OrdinalIgnoreCase) { t.Title };
+                foreach (var v in keys)
+                {
+                    if (!counts.TryGetValue(v, out var c)) continue;
+                    t.VerdictMachine += c.Machine;
+                    t.VerdictProduct += c.Product;
+                    t.VerdictAborted += c.Aborted;
+                    t.VerdictUncertain += c.Uncertain;
+                }
+            }
+        }
+        catch (Exception ex) { Logger.Warning($"[待办] 判定方向票加载失败（看板照显）: {ex.Message}"); }
         return list.Count > PerColumnLimit ? list.Take(PerColumnLimit).ToList() : list;
     }
 

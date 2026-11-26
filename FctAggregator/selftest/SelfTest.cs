@@ -1349,6 +1349,9 @@ class SelfTest
         Console.WriteLine("\n【v3.65.0 判责呈现层】VerdictView 纯函数 / 批量查询 / 飞书标签 / 状态栏签名");
         RunVerdictViewTests(work);
 
+        Console.WriteLine("\n【v3.66.0 待办自动化】自动关闭幂等节流复发 / 判定方向票 / 配置往返");
+        RunTodoAutomationTests(work);
+
         Console.WriteLine(_fail == 0 ? "\n==== 全部通过 ====" : $"\n==== {_fail} 项失败 ====");
         return _fail == 0 ? 0 : 1;
     }
@@ -7820,6 +7823,242 @@ Argus 统一发布包  v{newer}
             };
             rail.SetData(d2);
             Check(paintsOk(rail), "呈现: 状态栏判定签进数据后绘制无异常（签名含签内容，翻转必重绘）");
+        }
+    }
+
+    /// <summary>v3.66.0 待办自动化：安静待办自动关闭（幂等/节流/宽限/复发重开）、
+    /// 判定方向票 SQL 汇总、KindFromCounts 纯函数、配置项往返。</summary>
+    static void RunTodoAutomationTests(string work)
+    {
+        // ── KindFromCounts 纯函数 ──
+        var KC = FctAggregator.Judgment.VerdictView.KindFromCounts;
+        Check(KC(2, 1, 0) == FctAggregator.Judgment.VerdictKind.Machine, "待办自动化: 机台多数胜出");
+        Check(KC(1, 3, 0) == FctAggregator.Judgment.VerdictKind.Product, "待办自动化: 产品多数胜出");
+        Check(KC(2, 2, 0) == FctAggregator.Judgment.VerdictKind.Uncertain, "待办自动化: 平局不确定");
+        Check(KC(0, 0, 0) == FctAggregator.Judgment.VerdictKind.Uncertain, "待办自动化: 全零不确定");
+        Check(KC(0, 0, 2) == FctAggregator.Judgment.VerdictKind.Aborted, "待办自动化: 无计票但有中止 = 中止");
+        Check(KC(1, 0, 2) == FctAggregator.Judgment.VerdictKind.Machine, "待办自动化: 中止不搅局，机台唯一票胜出");
+        var probe = new TodoItem { VerdictMachine = 5, VerdictProduct = 2, VerdictUncertain = 1 };
+        Check(probe.VerdictTotal == 8 && probe.VerdictKindOf == FctAggregator.Judgment.VerdictKind.Machine,
+            "待办自动化: TodoItem 方向票派生属性");
+        Check(new TodoItem().VerdictTotal == 0, "待办自动化: 默认零票");
+
+        // ── 判定方向票 SQL 汇总 ──
+        {
+            var dir = Path.Combine(work, "todo_vs");
+            Directory.CreateDirectory(dir);
+            var dbPath = Path.Combine(dir, "t.db");
+            var db = new Database(dbPath, setAsCurrent: false);
+            TestRecord FailAt(string sn, string path, string ts, string item, string val) => new()
+            {
+                StationId = "FCT1", Model = "G49", Result = "FAIL", TestDate = "20261006", Sn = sn,
+                FailReason = item, BatchTimestamp = ts, XmlPath = path,
+                FailedTests = { new FailedTest { Name = item, Value = val, Lolim = "0", Hilim = "1", Unit = "V" } },
+            };
+            static FctAggregator.Judgment.Verdict VOf(FctAggregator.Judgment.VerdictKind k) => new()
+            {
+                Kind = k, Confidence = 0.8, ScoreMachine = 5, Evidence = new(),
+            };
+            // KL30：两条机台票一条产品票（近窗）+ 一条机台票（远窗 100 天前，应被窗口排除）
+            var r1 = db.InsertOneReturnId(FailAt("SN-A", Path.Combine(dir, "a1.xml"), "2026-11-25 09:00:00", "KL30", "1.5"));
+            var r2 = db.InsertOneReturnId(FailAt("SN-B", Path.Combine(dir, "a2.xml"), "2026-11-25 10:00:00", "KL30", "1.5"));
+            var r3 = db.InsertOneReturnId(FailAt("SN-C", Path.Combine(dir, "a3.xml"), "2026-11-25 11:00:00", "KL30", "1.5"));
+            var rOld = db.InsertOneReturnId(FailAt("SN-D", Path.Combine(dir, "a4.xml"), "2026-08-01 09:00:00", "KL30", "1.5"));
+            db.UpsertVerdict(r1, "KL30", VOf(FctAggregator.Judgment.VerdictKind.Machine), 1, "2026-11-25 09:01:00");
+            db.UpsertVerdict(r2, "KL30", VOf(FctAggregator.Judgment.VerdictKind.Machine), 1, "2026-11-25 10:01:00");
+            db.UpsertVerdict(r3, "KL30", VOf(FctAggregator.Judgment.VerdictKind.Product), 1, "2026-11-25 11:01:00");
+            db.UpsertVerdict(rOld, "KL30", VOf(FctAggregator.Judgment.VerdictKind.Machine), 1, "2026-08-01 09:01:00");
+            // kl30 小写变体（大小写合并到同一名下）+ Iq 中止票
+            var r4 = db.InsertOneReturnId(FailAt("SN-E", Path.Combine(dir, "a5.xml"), "2026-11-25 12:00:00", "kl30", "1.5"));
+            db.UpsertVerdict(r4, "kl30", VOf(FctAggregator.Judgment.VerdictKind.Machine), 1, "2026-11-25 12:01:00");
+            var r5 = db.InsertOneReturnId(FailAt("SN-F", Path.Combine(dir, "a6.xml"), "2026-11-25 13:00:00", "Iq", "1.5"));
+            db.UpsertVerdict(r5, "Iq", VOf(FctAggregator.Judgment.VerdictKind.Aborted), 1, "2026-11-25 13:01:00");
+
+            var since90 = DateTime.Today.AddDays(-89).ToString("yyyy-MM-dd") + " 00:00:00";
+            var sum = db.VerdictSummaryByTestName(new[] { "KL30", "Iq", "不存在项", "  " }, since90);
+            Check(sum.TryGetValue("kl30", out var c30) && c30.Machine == 3 && c30.Product == 1,
+                $"待办自动化: 方向票大小写合并、近窗计数（机台实得 {sum.GetValueOrDefault("kl30").Machine}）");
+            Check(sum.TryGetValue("Iq", out var ciq) && ciq.Aborted == 1 && ciq.Machine == 0, "待办自动化: 中止票进中止位");
+            Check(!sum.ContainsKey("不存在项"), "待办自动化: 没判过的测项不出条目");
+            Check(db.VerdictSummaryByTestName(Array.Empty<string>(), since90).Count == 0, "待办自动化: 空名单返回空不查库");
+            var noWindow = db.VerdictSummaryByTestName(new[] { "KL30" });
+            Check(noWindow.GetValueOrDefault("KL30").Machine == 4, "待办自动化: 不限窗口时远窗票也计入");
+            var shortWindow = db.VerdictSummaryByTestName(new[] { "KL30" }, "2026-11-25 11:30:00");
+            Check(shortWindow.GetValueOrDefault("KL30").Machine == 1 && shortWindow.GetValueOrDefault("KL30").Product == 0,
+                $"待办自动化: 窗口起线按 ord 锚点过滤（机台实得 {shortWindow.GetValueOrDefault("KL30").Machine}）");
+            var none2 = db.VerdictSummaryByTestName(new[] { "KL30" }, since90, "FCT-OTHER");
+            Check(none2.Count == 0, "待办自动化: 机台过滤不匹配时为零票");
+            try { Directory.Delete(dir, true); } catch { }
+        }
+
+        // ── 自动关闭：幂等/节流/宽限/不影响他态/复发重开 ──
+        {
+            var dir = Path.Combine(work, "todo_ac");
+            Directory.CreateDirectory(dir);
+            var dbPath = Path.Combine(dir, "t.db");
+            var db = new Database(dbPath, setAsCurrent: false);
+            void InsTodo(string key, string lastSeen, string updatedAt, string state = "pending", string resolvedAt = "")
+            {
+                using var c = new SqliteConnection($"Data Source={dbPath}");
+                c.Open();
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = @"INSERT INTO todo_items (group_key, station_id, title, fail_count, first_seen, last_seen, state, updated_at, resolved_at)
+                                    VALUES (@k, 'FCT1', @k, 5, @f, @l, @st, @u, @ra)";
+                cmd.Parameters.AddWithValue("@k", key);
+                cmd.Parameters.AddWithValue("@f", lastSeen);
+                cmd.Parameters.AddWithValue("@l", lastSeen);
+                cmd.Parameters.AddWithValue("@st", state);
+                cmd.Parameters.AddWithValue("@u", updatedAt);
+                cmd.Parameters.AddWithValue("@ra", resolvedAt);
+                cmd.ExecuteNonQuery();
+            }
+            string StateOf(string key)
+            {
+                using var c = new SqliteConnection($"Data Source={dbPath}");
+                c.Open();
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = "SELECT state FROM todo_items WHERE group_key=@k";
+                cmd.Parameters.AddWithValue("@k", key);
+                return cmd.ExecuteScalar()?.ToString() ?? "";
+            }
+            string? ResolvedAtOf(string key)
+            {
+                using var c = new SqliteConnection($"Data Source={dbPath}");
+                c.Open();
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = "SELECT COALESCE(resolved_at,'') FROM todo_items WHERE group_key=@k";
+                cmd.Parameters.AddWithValue("@k", key);
+                return cmd.ExecuteScalar()?.ToString();
+            }
+            void ForceUpdated(string key, string updatedAt)
+            {
+                using var c = new SqliteConnection($"Data Source={dbPath}");
+                c.Open();
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = "UPDATE todo_items SET updated_at=@u WHERE group_key=@k";
+                cmd.Parameters.AddWithValue("@u", updatedAt);
+                cmd.Parameters.AddWithValue("@k", key);
+                cmd.ExecuteNonQuery();
+            }
+            void ClearThrottle()
+            {
+                using var c = new SqliteConnection($"Data Source={dbPath}");
+                c.Open();
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = "DELETE FROM app_meta WHERE k='todo_autoclose_last_hour'";
+                cmd.ExecuteNonQuery();
+            }
+
+            var quiet10 = DateTime.Now.AddDays(-10).ToString("yyyy-MM-dd HH:mm:ss");
+            var quiet20 = DateTime.Now.AddDays(-20).ToString("yyyy-MM-dd HH:mm:ss");
+            var recent = DateTime.Now.AddHours(-3).ToString("yyyy-MM-dd HH:mm:ss");
+            // 待办的 group_key 是合并键不是原始测项名——复发记录必须能产生同一个键才算复发。
+            // 测试里直接用「合并键本身」当测项名，KeyOf 幂等（规范化后的串再规范化不变）。
+            var keyQuiet = TodoGrouping.KeyOf("ItemQuiet");
+            if (keyQuiet.Length == 0) keyQuiet = "ItemQuiet";
+            var keyRecent = TodoGrouping.KeyOf("ItemRecentFail");
+            if (keyRecent.Length == 0) keyRecent = "ItemRecentFail";
+            var keyAck = TodoGrouping.KeyOf("ItemAck");
+            if (keyAck.Length == 0) keyAck = "ItemAck";
+            var keyTouched = TodoGrouping.KeyOf("ItemTouched");
+            if (keyTouched.Length == 0) keyTouched = "ItemTouched";
+            InsTodo(keyQuiet, quiet10, quiet20);
+            InsTodo(keyRecent, recent, quiet20);
+            InsTodo(keyAck, quiet10, quiet20, state: "ack");
+            InsTodo(keyTouched, quiet10, DateTime.Now.AddHours(-20).ToString("yyyy-MM-dd HH:mm:ss"));
+
+            db.SyncTodoItems(30, quietAutoCloseDays: 7);
+            Check(StateOf(keyQuiet) == "resolved" && !string.IsNullOrEmpty(ResolvedAtOf(keyQuiet)),
+                "待办自动化: 安静 8 天且久未触碰的待办自动关闭");
+            Check(StateOf(keyRecent) == "pending", "待办自动化: 仍在 FAIL 的待办不关");
+            Check(StateOf(keyAck) == "ack", "待办自动化: 已确认（ack）不动——自动关闭只管没确认的");
+            Check(StateOf(keyTouched) == "pending", "待办自动化: 宽限 1 天——刚被动过的不关");
+
+            // 幂等：再跑一遍不会重复写；节流：同小时第二遍连扫描都不做
+            var ra1 = ResolvedAtOf(keyQuiet);
+            db.SyncTodoItems(30, quietAutoCloseDays: 7);
+            Check(ResolvedAtOf(keyQuiet) == ra1, "待办自动化: 重复执行幂等（resolved_at 不重写）");
+            using (var c = new SqliteConnection($"Data Source={dbPath}"))
+            {
+                c.Open();
+                using var chk = c.CreateCommand();
+                chk.CommandText = "SELECT v FROM app_meta WHERE k='todo_autoclose_last_hour'";
+                Check(chk.ExecuteScalar() != null, "待办自动化: 节流标记落库");
+            }
+
+            // quietDays=0 关闭整个功能
+            using (var c = new SqliteConnection($"Data Source={dbPath}"))
+            {
+                c.Open();
+                using var upd = c.CreateCommand();
+                upd.CommandText = "UPDATE todo_items SET state='pending', resolved_at=NULL WHERE group_key=@k";
+                upd.Parameters.AddWithValue("@k", keyQuiet);
+                upd.ExecuteNonQuery();
+            }
+            ClearThrottle();
+            ForceUpdated(keyQuiet, quiet20);
+            db.SyncTodoItems(30, quietAutoCloseDays: 0);
+            Check(StateOf(keyQuiet) == "pending", "待办自动化: quietDays=0 时自动关闭整体停用");
+
+            // 复发重开端到端：重新打开 → 清节流 → 自动关闭 → 同项新 FAIL 入库 → 同步 → 回到未确认
+            db.SyncTodoItems(30, quietAutoCloseDays: 7);
+            Check(StateOf(keyQuiet) == "resolved", "待办自动化: 重新开启后再次自动关闭");
+            var futureTs = DateTime.Now.AddMinutes(5).ToString("yyyy-MM-dd HH:mm:ss");
+            var futureYmd = DateTime.Now.AddMinutes(5).ToString("yyyyMMdd");
+            db.InsertOneReturnId(new TestRecord
+            {
+                StationId = "FCT1", Model = "G49", Result = "FAIL", TestDate = futureYmd, Sn = "SN-RELAPSE",
+                FailReason = "ItemQuiet", BatchTimestamp = futureTs, XmlPath = Path.Combine(dir, "relapse.xml"),
+            });
+            ClearThrottle(); // 复发重开是 Reconcile 的活，不受节流影响，但同步路径里两者同跑，清了更接近真实实时链路
+            db.SyncTodoItems(30, quietAutoCloseDays: 7);
+            Check(StateOf(keyQuiet) == "pending",
+                $"待办自动化: 自动关闭后复发自动重开（端到端，实得 {StateOf(keyQuiet)}）");
+            Check(ResolvedAtOf(keyQuiet) == "", "待办自动化: 重开清掉 resolved_at");
+            try { Directory.Delete(dir, true); } catch { }
+        }
+
+        // ── 配置项往返 ──
+        {
+            var cfgFile = Path.Combine(AppConfig.BaseDir, "config.json");
+            var backupCfg = File.Exists(cfgFile) ? File.ReadAllText(cfgFile) : null;
+            try
+            {
+                File.WriteAllText(cfgFile, "{\"todo_auto_close_quiet_days\":14}");
+                Check(AppConfig.Load().TodoAutoCloseQuietDays == 14, "待办自动化: quiet 天数配置读取");
+                File.WriteAllText(cfgFile, "{\"todo_auto_close_quiet_days\":0}");
+                Check(AppConfig.Load().TodoAutoCloseQuietDays == 0, "待办自动化: 0（关闭功能）是合法值");
+                File.WriteAllText(cfgFile, "{\"todo_auto_close_quiet_days\":999}");
+                Check(AppConfig.Load().TodoAutoCloseQuietDays == 7, "待办自动化: 越界值回落默认 7");
+                File.WriteAllText(cfgFile, "{}");
+                Check(AppConfig.Load().TodoAutoCloseQuietDays == 7, "待办自动化: 缺键默认 7 天");
+            }
+            finally
+            {
+                try { if (backupCfg != null) File.WriteAllText(cfgFile, backupCfg); else File.Delete(cfgFile); } catch { }
+            }
+        }
+
+        // ── 方向签卡片离屏绘制（有票/无票都不抛）──
+        {
+            using var cardV = new TodoCard(new TodoItem
+            {
+                Title = "KL30", TotalCount = 9, RangeCount = 9, MonthCount = 6,
+                VerdictMachine = 7, VerdictProduct = 2, LastSeen = "2026-11-26 10:00:00",
+            }) { Width = 340 };
+            using (var bmp = new Bitmap(340, 200))
+            {
+                var painted = true;
+                try { cardV.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height)); } catch { painted = false; }
+                Check(painted, "待办自动化: 带方向票的待办卡离屏绘制无异常");
+            }
+            using var card0 = new TodoCard(new TodoItem { Title = "Iq", TotalCount = 3, RangeCount = 3 }) { Width = 340 };
+            using (var bmp2 = new Bitmap(340, 200))
+            {
+                var painted = true;
+                try { card0.DrawToBitmap(bmp2, new Rectangle(0, 0, bmp2.Width, bmp2.Height)); } catch { painted = false; }
+                Check(painted, "待办自动化: 零票待办卡离屏绘制无异常（不出签）");
+            }
         }
     }
 

@@ -544,7 +544,7 @@ public class Engine
     {
         try
         {
-            var n = _db.SyncTodoItems(_cfg.TodoScanDays);
+            var n = _db.SyncTodoItems(_cfg.TodoScanDays, _cfg.TodoAutoCloseQuietDays);
             if (n > 0) Logger.Info($"[待办]{tag} 新登记 {n} 条待办(近 {_cfg.TodoScanDays} 天、同类项已合并)");
         }
         catch (Exception ex) { Logger.Warning($"[待办]{tag} 同步失败: {ex.Message}"); }

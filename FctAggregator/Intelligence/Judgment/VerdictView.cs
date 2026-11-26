@@ -62,6 +62,16 @@ public static class VerdictView
     public static VerdictKind KindOf(string? verdict)
         => Enum.TryParse<VerdictKind>(verdict, out var k) ? k : VerdictKind.Uncertain;
 
+    /// <summary>票数 → 方向：机台/产品严格多数出方向，平局或双零 = 不确定；双零但有中止 = 中止。
+    /// v3.66.0 起 Summarize 与待办方向签共用这一条规则，避免两处各自实现漂掉。</summary>
+    public static VerdictKind KindFromCounts(int machine, int product, int aborted)
+    {
+        if (machine == 0 && product == 0) return aborted > 0 ? VerdictKind.Aborted : VerdictKind.Uncertain;
+        if (machine > product) return VerdictKind.Machine;
+        if (product > machine) return VerdictKind.Product;
+        return VerdictKind.Uncertain;
+    }
+
     /// <summary>组级判定：同一测项多次发生的判定汇总（FAIL 页左行 / InfoStrip）。
     /// 机台与产品计票，严格多数出方向，平局或全不确定 = 不确定；全中止 = 中止。</summary>
     public sealed record GroupVerdict(
@@ -89,28 +99,13 @@ public static class VerdictView
         }
         bool awaiting = list.Any(r => r.AwaitingRetest);
 
-        VerdictKind kind;
-        double conf;
-        if (machine == 0 && product == 0)
+        var kind = KindFromCounts(machine, product, aborted);
+        double conf = kind switch
         {
-            kind = aborted > 0 ? VerdictKind.Aborted : VerdictKind.Uncertain;
-            conf = 0;
-        }
-        else if (machine > product)
-        {
-            kind = VerdictKind.Machine;
-            conf = machineConf / machine;
-        }
-        else if (product > machine)
-        {
-            kind = VerdictKind.Product;
-            conf = productConf / product;
-        }
-        else
-        {
-            kind = VerdictKind.Uncertain; // 平局 = 混合信号，不可判
-            conf = 0;
-        }
+            VerdictKind.Machine => machineConf / machine,
+            VerdictKind.Product => productConf / product,
+            _ => 0, // 平局/全不确定/全中止没有置信度可言
+        };
 
         // 胜出方向置信度最高的一行，取其最强证据（evidence_json 按权重降序存储）
         string topEvidence = "";

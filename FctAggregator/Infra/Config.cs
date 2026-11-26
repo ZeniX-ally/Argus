@@ -14,6 +14,9 @@ public class AppConfig
     public bool DesktopNotify { get; set; } = true;
     public int NotifyMinIntervalSec { get; set; } = 15;
     public int TodoScanDays { get; set; } = 30;
+    /// <summary>待办自动关闭：未确认待办连续 N 天没有新发 FAIL 自动转「已完成」（复发自动重开，v3.66.0）。
+    /// 0 = 关闭自动关闭。范围 0~90。</summary>
+    public int TodoAutoCloseQuietDays { get; set; } = 7;
     public string FeishuBannerImgKey { get; set; } = "";
     /// <summary>按抬头颜色覆盖头图。留空则回退 <see cref="FeishuBannerImgKey"/>。</summary>
     public string FeishuBannerImgKeyRed { get; set; } = "";
@@ -159,6 +162,9 @@ public class AppConfig
                 if (root.TryGetProperty("todo_scan_days", out v) &&
                     v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var days) && days >= 1)
                     cfg.TodoScanDays = days;
+                if (root.TryGetProperty("todo_auto_close_quiet_days", out v) &&
+                    v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var qd) && qd >= 0 && qd <= 90)
+                    cfg.TodoAutoCloseQuietDays = qd;
                 if (root.TryGetProperty("feishu_banner_img_key", out v)) cfg.FeishuBannerImgKey = (GetStringSafe(v) ?? "").Trim();
                 if (root.TryGetProperty("feishu_banner_img_key_red", out v)) cfg.FeishuBannerImgKeyRed = (GetStringSafe(v) ?? "").Trim();
                 if (root.TryGetProperty("feishu_banner_img_key_orange", out v)) cfg.FeishuBannerImgKeyOrange = (GetStringSafe(v) ?? "").Trim();
@@ -404,6 +410,7 @@ public class AppConfig
                 writer.WriteBoolean("desktop_notify", DesktopNotify);
                 writer.WriteNumber("notify_min_interval_sec", NotifyMinIntervalSec);
                 writer.WriteNumber("todo_scan_days", TodoScanDays);
+                writer.WriteNumber("todo_auto_close_quiet_days", TodoAutoCloseQuietDays);
                 writer.WriteString("feishu_banner_img_key", FeishuBannerImgKey);
                 writer.WriteString("feishu_banner_img_key_red", FeishuBannerImgKeyRed);
                 writer.WriteString("feishu_banner_img_key_orange", FeishuBannerImgKeyOrange);

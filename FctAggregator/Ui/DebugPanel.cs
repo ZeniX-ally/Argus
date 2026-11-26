@@ -327,7 +327,7 @@ public class DebugPanel : Panel
         RunBusy("正在登记待办…", () =>
         {
         var days = _engine.Config.TodoScanDays;
-        var n = _engine.Db.SyncTodoItems(days);
+        var n = _engine.Db.SyncTodoItems(days, _engine.Config.TodoAutoCloseQuietDays);
         Print($"待办登记完成（扫描窗口 {days} 天）：新登记 {n} 条；当前未确认 {_engine.Db.CountPendingTodos()} 条");
         Print($"水位线(已并入的 test_records 最大 id): {_engine.Db.GetMeta("todo_sync_last_id") ?? "(未设置)"}");
         });

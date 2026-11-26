@@ -35,6 +35,9 @@ public sealed class TodoCard : BoardCardBase
         if (Item.MonthCount >= RepeatFailMonth.Threshold)
             sb.AppendLine($"本月: {Item.MonthCount} 次（达到重复故障线）");
         sb.AppendLine($"区间内: {Item.RangeCount} 次   累计: {Item.TotalCount} 次");
+        if (Item.VerdictTotal > 0)
+            sb.AppendLine($"判定方向（近 90 天）: {Judgment.VerdictView.Label(Item.VerdictKindOf, 1.0, false, withConfidence: false)}" +
+                $"（机台 {Item.VerdictMachine} / 产品 {Item.VerdictProduct} / 不确定 {Item.VerdictUncertain} / 中止 {Item.VerdictAborted}）");
         if (Item.VariantCount > 1)
         {
             sb.AppendLine($"已合并 {Item.VariantCount} 个同类测试项：");
@@ -94,9 +97,27 @@ public sealed class TodoCard : BoardCardBase
             : Item.RangeCount == Item.TotalCount
                 ? $"{Item.TotalCount} 次不良"
                 : $"区间 {Item.RangeCount} 次 · 累计 {Item.TotalCount} 次";
+        // v3.66.0 判定方向签：右端贴边，颜色机台蓝/产品红/其余灰。票数按近 90 天，多数派出方向。
+        // 没判过（全零）不出签——不制造噪音。
+        int chipReserve = 0;
+        var chipText = "";
+        Color chipColor = Theme.TextFaint;
+        if (Item.VerdictTotal > 0)
+        {
+            var vk = Item.VerdictKindOf;
+            chipText = $"{Judgment.VerdictView.Chip(vk)} {Math.Max(Item.VerdictMachine, Item.VerdictProduct)}/{Item.VerdictTotal}";
+            if (vk is Judgment.VerdictKind.Aborted or Judgment.VerdictKind.Uncertain)
+                chipText = Judgment.VerdictView.Chip(vk);
+            chipColor = FailListPanel.VerdictColor(Judgment.VerdictView.ToneOf(vk, 1.0));
+            chipReserve = TextRenderer.MeasureText(chipText, TagFont).Width + 6;
+        }
         TextRenderer.DrawText(g, counts, BodyFont,
-            new Rectangle(pr.Right + 6, 28, Math.Max(20, Width - pr.Right - 14), 16),
+            new Rectangle(pr.Right + 6, 28, Math.Max(20, Width - pr.Right - 14 - chipReserve), 16),
             Theme.BrandRed, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        if (chipReserve > 0)
+            TextRenderer.DrawText(g, chipText, TagFont,
+                new Rectangle(Width - chipReserve - 8, 28, chipReserve, 16),
+                chipColor, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
 
         var merged = Item.VariantCount > 1 ? $"已合并 {Item.VariantCount} 个同类项 · " : "";
         var model = string.IsNullOrWhiteSpace(Item.Model) ? "—" : Item.Model;
@@ -141,6 +162,9 @@ public sealed class TodoCard : BoardCardBase
             ("区间内次数:", $"{Item.RangeCount} 次"),
             ("累计次数:", $"{Item.TotalCount} 次"),
             ("本月次数:", Item.MonthCount > 0 ? $"{Item.MonthCount} 次" : "—"),
+            ("判定方向:", Item.VerdictTotal > 0
+                ? $"{Judgment.VerdictView.Label(Item.VerdictKindOf, 1.0, false, withConfidence: false)}（近 90 天：机台 {Item.VerdictMachine} / 产品 {Item.VerdictProduct} / 不确定 {Item.VerdictUncertain} / 中止 {Item.VerdictAborted}）"
+                : "—"),
             ("合并项数:", Item.VariantCount > 1 ? $"{Item.VariantCount} 个同类测试项" : "未合并（1 项）"),
             ("首次出现:", string.IsNullOrEmpty(Item.FirstSeen) ? "—" : Item.FirstSeen),
             ("最近出现:", string.IsNullOrEmpty(Item.LastSeen) ? "—" : Item.LastSeen),

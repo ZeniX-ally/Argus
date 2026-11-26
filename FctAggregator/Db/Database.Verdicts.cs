@@ -103,6 +103,70 @@ public sealed partial class Database
         return map;
     }
 
+    /// <summary>按测项名汇总判定计数（v3.66.0 待办自动化）：给待办卡一个方向签——
+    /// 「这一项的 FAIL 大多判成谁」。name（忽略大小写）→ 四个方向的票数。
+    ///  JOIN 口径：fail_verdicts ↔ fail_items 按 (record_id, test_name) 对齐，时间窗用
+    ///  与 FAIL 页同款的 ord 锚点（fail_items.ts → batch_timestamp）。sinceOrd 为空 = 不限。
+    ///  没判过的测项不出现在结果里（调用方按 0 票处理）。名字分块 200 一组防变量上限。</summary>
+    public Dictionary<string, (int Machine, int Product, int Aborted, int Uncertain)> VerdictSummaryByTestName(
+        IEnumerable<string> testNames, string sinceOrd = "", string stationId = "")
+    {
+        var map = new Dictionary<string, (int, int, int, int)>(StringComparer.OrdinalIgnoreCase);
+        var names = testNames.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (names.Count == 0) return map;
+        using var conn = Open();
+        foreach (var chunk in names.Chunk(200))
+        {
+            using var cmd = conn.CreateCommand();
+            var ps = new List<string>();
+            for (int i = 0; i < chunk.Length; i++)
+            {
+                var p = "@n" + i;
+                // 大小写合并不靠 COLLATE（IN 上的 COLLATE 语义不可靠）：参数统一上折，列侧 UPPER 对齐。
+                // 中文/全角不受影响——UPPER 只动 ASCII 大小写，而这些名字的可大小写部分就是 ASCII。
+                cmd.Parameters.AddWithValue(p, chunk[i].ToUpperInvariant());
+                ps.Add(p);
+            }
+            var sql = $@"
+                SELECT v.test_name, v.verdict, COUNT(*)
+                  FROM fail_verdicts v
+                  JOIN fail_items fi ON fi.record_id = v.record_id
+                                    AND fi.test_name = v.test_name COLLATE NOCASE
+                  JOIN test_records r ON r.id = v.record_id
+                 WHERE UPPER(v.test_name) IN ({string.Join(",", ps)})";
+            if (!string.IsNullOrWhiteSpace(stationId))
+            {
+                sql += " AND r.station_id = @sid";
+                cmd.Parameters.AddWithValue("@sid", stationId);
+            }
+            if (!string.IsNullOrWhiteSpace(sinceOrd))
+            {
+                sql += @" AND replace(COALESCE(NULLIF(fi.ts,''), NULLIF(r.batch_timestamp,''), r.test_date, ''), 'T', ' ') >= @since";
+                cmd.Parameters.AddWithValue("@since", sinceOrd.Replace('T', ' '));
+            }
+            sql += " GROUP BY v.test_name COLLATE NOCASE, v.verdict";
+            cmd.CommandText = sql;
+            using var rd = cmd.ExecuteReader();
+            while (rd.Read())
+            {
+                var name = rd.IsDBNull(0) ? "" : rd.GetString(0);
+                var verdict = rd.IsDBNull(1) ? "" : rd.GetString(1);
+                var cnt = rd.GetInt32(2);
+                map.TryGetValue(name, out var cur);
+                switch (verdict)
+                {
+                    case "Machine": cur.Item1 += cnt; break;
+                    case "Product": cur.Item2 += cnt; break;
+                    case "Aborted": cur.Item3 += cnt; break;
+                    default: cur.Item4 += cnt; break;
+                }
+                map[name] = cur;
+            }
+        }
+        return map;
+    }
+
     /// <summary>取一条记录的全部判定（按 test_name 排序，供 FAIL 页/报告/卡片展示）。</summary>
     public List<VerdictRow> ListVerdictsForRecord(long recordId)
     {
