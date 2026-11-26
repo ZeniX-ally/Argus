@@ -22,6 +22,8 @@ public class XmlViewerForm : AppForm
     private readonly string _path;
     private readonly ReportData _data;
     private readonly Database? _db;
+    /// <summary>本记录各测项的判责行（test_name 小写 → 行）。null = 没查过/库里没有（v3.65.0）。</summary>
+    private readonly Dictionary<string, Database.VerdictRow>? _verdicts;
     private readonly Dictionary<string, int> _monthCounts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<FailItemDetail>> _recent = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _itemShift = new(StringComparer.OrdinalIgnoreCase);
@@ -44,6 +46,7 @@ public class XmlViewerForm : AppForm
         _path = path;
         _db = db;
         _data = Parse(path);
+        _verdicts = LoadVerdicts();
         LoadRepeatContext();
         LoadUnitContext();
 
@@ -73,6 +76,22 @@ public class XmlViewerForm : AppForm
     }
 
     // ───────────────────────── 数据（沿用原实现） ─────────────────────────
+
+    /// <summary>v3.65.0：按 xml_path 反查 record_id，再取该记录全部判定。失败返回 null（卡照画，不显示判定签）。</summary>
+    private Dictionary<string, Database.VerdictRow>? LoadVerdicts()
+    {
+        if (_db == null) return null;
+        try
+        {
+            if (!_db.GetRecordIdsByPaths(new[] { _path }).TryGetValue(_path, out var rid) || rid <= 0) return null;
+            var map = new Dictionary<string, Database.VerdictRow>(StringComparer.OrdinalIgnoreCase);
+            foreach (var v in _db.ListVerdictsForRecord(rid))
+                if (!map.TryGetValue(v.TestName, out var cur) || v.Confidence > cur.Confidence)
+                    map[v.TestName] = v;
+            return map.Count > 0 ? map : null;
+        }
+        catch (Exception ex) { Logger.Warning($"[报告] 判定加载失败（界面照显）: {ex.Message}"); return null; }
+    }
 
     private void LoadRepeatContext()
     {
@@ -194,13 +213,24 @@ public class XmlViewerForm : AppForm
         var fails = _data.Tests.Where(t => t.Status.Equals("Failed", StringComparison.OrdinalIgnoreCase) && !IsIgnored(t.Name)).ToList();
         foreach (var t in fails)
         {
+            Database.VerdictRow? vrow = null;
+            if (_verdicts != null && _verdicts.TryGetValue(t.Name, out var vr)) vrow = vr;
             var card = new FailItemCard(t.Name, t.Value, t.Lolim, t.Hilim, t.Unit,
-                RepeatFailMonth.Lookup(_monthCounts, t.Name), _itemShift.GetValueOrDefault(t.Name) ?? "")
+                RepeatFailMonth.Lookup(_monthCounts, t.Name), _itemShift.GetValueOrDefault(t.Name) ?? "", vrow)
             { Width = host.Width - 46, Margin = new Padding(0, 0, 0, 10) };
             var name = t.Name;
             card.Click += (_, _) => SelectTest(name);
+            var tips = new List<string>();
             if (_recent.TryGetValue(t.Name, out var recent) && recent.Count > 0)
-                new ToolTip { AutoPopDelay = 15000 }.SetToolTip(card, "本月最近：\n" + string.Join("\n", recent.Select(r => $"{r.Ts}   {r.Sn}   {r.ValueDisplay}")));
+                tips.Add("本月最近：\n" + string.Join("\n", recent.Select(r => $"{r.Ts}   {r.Sn}   {r.ValueDisplay}")));
+            if (vrow != null)
+            {
+                var evidence = FctAggregator.Judgment.VerdictRules.DeserializeEvidence(vrow.EvidenceJson);
+                if (evidence.Count > 0)
+                    tips.Add("判定依据：\n" + string.Join("\n", evidence.Take(5).Select(e => "· " + e.Text)));
+            }
+            if (tips.Count > 0)
+                new ToolTip { AutoPopDelay = 15000 }.SetToolTip(card, string.Join("\n\n", tips));
             cards.Controls.Add(card);
         }
         if (fails.Count == 0)
@@ -595,17 +625,21 @@ public class XmlViewerForm : AppForm
     }
 }
 
-/// <summary>报告左栏的失败项卡：名称 + 本月次数 / 大号测量值 / 限值刻度条 / 偏了多少 + 较上次。</summary>
+/// <summary>报告左栏的失败项卡：名称 + 本月次数 / 大号测量值 / 限值刻度条 / 偏了多少 + 较上次。
+/// v3.65.0：右上角判定签（机台蓝 / 产品红 / 低置信灰），依据进悬浮提示。</summary>
 public sealed class FailItemCard : Control
 {
     private readonly string _name, _valueText, _unit, _shift;
     private readonly double? _value, _lo, _hi;
     private readonly int _month;
+    private readonly Database.VerdictRow? _verdict;
     private readonly RangeGauge _gauge = new() { LabelValues = false };
 
-    public FailItemCard(string name, string value, string lo, string hi, string unit, int month, string shift)
+    public FailItemCard(string name, string value, string lo, string hi, string unit, int month, string shift,
+        Database.VerdictRow? verdict = null)
     {
         _name = name; _valueText = value; _unit = unit ?? ""; _month = month; _shift = shift ?? "";
+        _verdict = verdict;
         _value = UnitRetest.TryNum(value, out var v) ? v : null;
         _lo = UnitRetest.TryNum(lo, out var l) ? l : null;
         _hi = UnitRetest.TryNum(hi, out var h) ? h : null;
@@ -652,6 +686,24 @@ public sealed class FailItemCard : Control
             if (mw > 0)
                 TextRenderer.DrawText(g, monthText, Theme.Small, new Rectangle(Width - 14 - mw, 12, mw, 18),
                     _month >= RepeatFailMonth.Threshold ? Theme.Danger : Theme.TextFaint, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+            // v3.65.0 判定签：顶行最右，月次数左移避让。低置信灰显，「待复测」带省略尾
+            if (_verdict != null)
+            {
+                var kind = FctAggregator.Judgment.VerdictView.KindOf(_verdict.Verdict);
+                var chip = FctAggregator.Judgment.VerdictView.Chip(kind) + (_verdict.AwaitingRetest ? "…" : "");
+                int cw2 = TextRenderer.MeasureText(chip, Theme.Small).Width;
+                int cx = Width - 14 - cw2 - (mw > 0 ? mw + 10 : 0);
+                var tone = FctAggregator.Judgment.VerdictView.ToneOf(kind, _verdict.Confidence);
+                var chipColor = tone switch
+                {
+                    FctAggregator.Judgment.VerdictView.VerdictTone.Machine => Theme.Primary,
+                    FctAggregator.Judgment.VerdictView.VerdictTone.Product => Theme.Danger,
+                    _ => Theme.TextFaint,
+                };
+                TextRenderer.DrawText(g, chip, Theme.Small, new Rectangle(cx, 12, cw2 + 4, 18), chipColor,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                mw += cw2 + 10;
+            }
             TextRenderer.DrawText(g, _name, Theme.Body, new Rectangle(16, 12, Width - 32 - mw - 8, 18), Theme.TextMain,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             var vFont = Theme.CachedFont(Theme.NumberSemiLightFamily, 20F);

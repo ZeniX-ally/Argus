@@ -122,8 +122,30 @@ public sealed class FailListPanel : Panel
 
     private List<FailItemDetail> _all = new();
     private Dictionary<string, int> _monthCounts = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<long, List<Database.VerdictRow>> _verdicts = new();
     private List<FailGroup> _groups = new();
     private string? _pendingSelect;
+
+    /// <summary>判定色调 → 工业风主题色：机台蓝 / 产品红 / 中性灰（v3.65.0）。</summary>
+    internal static Color VerdictColor(Judgment.VerdictView.VerdictTone tone) => tone switch
+    {
+        Judgment.VerdictView.VerdictTone.Machine => Theme.Primary,
+        Judgment.VerdictView.VerdictTone.Product => Theme.Danger,
+        _ => Theme.TextFaint,
+    };
+
+    /// <summary>一个测项组的组级判定（左行标识 / 详情第 5 格 / 明细表列共用同一次汇总）。</summary>
+    private Judgment.VerdictView.GroupVerdict GroupVerdictFor(FailGroup g)
+    {
+        var rows = new List<Database.VerdictRow>();
+        foreach (var it in g.Items)
+        {
+            if (!_verdicts.TryGetValue(it.RecordId, out var list)) continue;
+            foreach (var v in list)
+                if (v.TestName.Equals(g.Name, StringComparison.OrdinalIgnoreCase)) rows.Add(v);
+        }
+        return Judgment.VerdictView.Summarize(rows);
+    }
 
     private volatile bool _loadBusy;
     private int _loadGen;
@@ -231,6 +253,7 @@ public sealed class FailListPanel : Panel
         Col("time", "时间", 128);
         Col("value", "测量值", 100);
         Col("limit", "限值", 110);
+        Col("verdict", "判定", 110);
         Col("sn", "SN", 200, fill: true);
         Col("model", "型号", 84);
         var link = new DataGridViewLinkColumn
@@ -314,11 +337,14 @@ public sealed class FailListPanel : Panel
         {
             List<FailItemDetail> rows;
             Dictionary<string, int> monthCounts;
+            Dictionary<long, List<Database.VerdictRow>> verdicts;
             try
             {
                 rows = db.QueryFailItemDetails(sid, recentRecords: RecentFailRecords);
                 var (from, to) = RepeatFailMonth.Range(DateTime.Today);
                 monthCounts = db.CountFailDetailsByName(from, to, sid);
+                try { verdicts = db.ListVerdictsForRecords(rows.Select(r => r.RecordId)); }
+                catch (Exception ex) { Logger.Warning($"FAIL 页判定加载失败（界面照显）: {ex.Message}"); verdicts = new(); }
             }
             catch (Exception ex)
             {
@@ -344,6 +370,7 @@ public sealed class FailListPanel : Panel
                     if (IsDisposed || gen != _loadGen) return;
                     _all = rows;
                     _monthCounts = monthCounts;
+                    _verdicts = verdicts;
                     _dispTimeCache.Clear();
                     Rebuild();
                     ApplyPendingSelect();
@@ -429,6 +456,18 @@ public sealed class FailListPanel : Panel
                   (g.Month > 0 ? $"    本月 {g.Month} 次" : "");
         TextRenderer.DrawText(gfx, sub, Theme.Small, new Rectangle(r.Left + 16, r.Top + 33, textW, 18), Theme.TextFaint,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        // v3.65.0 判定签跟在统计文字后面：机台蓝 / 产品红 / 低置信灰（与详情格同一份汇总）
+        var gv = GroupVerdictFor(g);
+        if (gv.Total > 0 && gv.Kind != Judgment.VerdictKind.Uncertain)
+        {
+            var chip = Judgment.VerdictView.Chip(gv.Kind) + (gv.Awaiting ? "…" : "");
+            int subW = Math.Min(textW, TextRenderer.MeasureText(gfx, sub, Theme.Small).Width + 10);
+            int chipX = r.Left + 16 + subW;
+            if (chipX + 40 < r.Right - 16 - cw)
+                TextRenderer.DrawText(gfx, chip, Theme.Small, new Rectangle(chipX, r.Top + 33, 60, 18),
+                    VerdictColor(Judgment.VerdictView.ToneOf(gv.Kind, gv.Confidence)),
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
     }
 
     private void ShowDetail(FailGroup? g)
@@ -438,7 +477,9 @@ public sealed class FailListPanel : Panel
         if (g == null) return;
 
         _title.Text = g.Name;
-        _titleHint.Text = $"{PeriodZh[_period.Selected]} {g.Items.Count} 次" + (g.Month > 0 ? $"    本月 {g.Month} 次" : "");
+        var gv = GroupVerdictFor(g);
+        _titleHint.Text = $"{PeriodZh[_period.Selected]} {g.Items.Count} 次" + (g.Month > 0 ? $"    本月 {g.Month} 次" : "")
+            + (gv.TopEvidence.Length > 0 ? $"    依据：{gv.TopEvidence}" : "");
         var dir = g.Direction;
         _stats.SetItems(new (string, string, Color?)[]
         {
@@ -446,6 +487,9 @@ public sealed class FailListPanel : Panel
             ("测量值", g.ValueRangeText.Length > 0 ? g.ValueRangeText : "—", dir.Length > 0 ? Theme.Danger : null),
             ("偏离方向", dir.Length > 0 ? dir : "—", null),
             ("最近", FailListPanelTime.Short(g.LastTime, DateTime.Today), null),
+            // v3.65.0 第 5 格：组级判定（多数派），没判过的老记录显示「—」不制造噪音
+            ("判定", gv.Total > 0 ? Judgment.VerdictView.Label(gv.Kind, gv.Confidence, gv.Awaiting) : "—",
+                gv.Total > 0 ? VerdictColor(Judgment.VerdictView.ToneOf(gv.Kind, gv.Confidence)) : (Color?)null),
         });
         _gauge.SetData(g.Lo, g.Hi, g.Items.Where(i => i.Value.HasValue).Select(i => i.Value!.Value));
 
@@ -454,7 +498,16 @@ public sealed class FailListPanel : Panel
         for (int i = 0; i < g.Items.Count; i++)
         {
             var it = g.Items[i];
-            int ri = _grid.Rows.Add(FailListPanelTime.Short(g.Times[i], DateTime.Today), it.ValueDisplay, it.LimitDisplay, it.Sn, it.Model);
+            // v3.65.0 行级判定：同一记录的同名测项判定行取置信度最高那条；没判过留空
+            Database.VerdictRow? best = null;
+            if (_verdicts.TryGetValue(it.RecordId, out var vlist))
+                foreach (var vv in vlist)
+                    if (vv.TestName.Equals(g.Name, StringComparison.OrdinalIgnoreCase) && (best == null || vv.Confidence > best.Confidence))
+                        best = vv;
+            var vKind = best == null ? Judgment.VerdictKind.Uncertain : Judgment.VerdictView.KindOf(best.Verdict);
+            var verdictText = best == null ? "" : Judgment.VerdictView.Label(vKind, best.Confidence, best.AwaitingRetest, withConfidence: false);
+            int ri = _grid.Rows.Add(FailListPanelTime.Short(g.Times[i], DateTime.Today), it.ValueDisplay, it.LimitDisplay,
+                verdictText, it.Sn, it.Model);
             var row = _grid.Rows[ri];
             row.Tag = it.XmlPath;
             row.Cells["time"].Style.ForeColor = Theme.TextFaint;
@@ -462,6 +515,13 @@ public sealed class FailListPanel : Panel
             row.Cells["sn"].Style.ForeColor = Theme.TextSub;
             if (it.Value is double v && RangeGauge.IsOut(v, it.LoLim ?? g.Lo, it.HiLim ?? g.Hi))
                 row.Cells["value"].Style.ForeColor = Theme.Danger;
+            if (best != null)
+            {
+                row.Cells["verdict"].Style.ForeColor = VerdictColor(Judgment.VerdictView.ToneOf(vKind, best.Confidence));
+                var evidence = Judgment.VerdictRules.DeserializeEvidence(best.EvidenceJson);
+                if (evidence.Count > 0)
+                    row.Cells["verdict"].ToolTipText = "依据：" + string.Join("；", evidence.Take(3).Select(e => e.Text));
+            }
             if (!it.HasDetail) row.DefaultCellStyle.ForeColor = Theme.TextFaint;
         }
         _grid.ResumeLayout();

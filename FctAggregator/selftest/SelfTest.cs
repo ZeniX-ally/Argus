@@ -1346,6 +1346,9 @@ class SelfTest
         Console.WriteLine("\n【v3.64.0 全自动更新】默认共享接线 / 双源扫描 / 半截包预检 / 并发闸门");
         RunAutoUpdateWiringTests(work);
 
+        Console.WriteLine("\n【v3.65.0 判责呈现层】VerdictView 纯函数 / 批量查询 / 飞书标签 / 状态栏签名");
+        RunVerdictViewTests(work);
+
         Console.WriteLine(_fail == 0 ? "\n==== 全部通过 ====" : $"\n==== {_fail} 项失败 ====");
         return _fail == 0 ? 0 : 1;
     }
@@ -7629,6 +7632,194 @@ Argus 统一发布包  v{newer}
                 Check(pipeOn.TotalEnqueued >= 1, "判责: judge_enabled=true 时入队计数增长");
             }
             try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    /// <summary>v3.65.0 判责呈现层：VerdictView 纯函数（色调/文案/灰显/汇总）、
+    /// 批量判定查询、飞书卡判定标签与判定列、状态栏签名。</summary>
+    static void RunVerdictViewTests(string work)
+    {
+        // ── ToneOf 灰显规则 ──
+        Check(FctAggregator.Judgment.VerdictView.ToneOf(FctAggregator.Judgment.VerdictKind.Machine, 0.3) == FctAggregator.Judgment.VerdictView.VerdictTone.Neutral, "呈现: 机台低置信（<0.5）灰显");
+        Check(FctAggregator.Judgment.VerdictView.ToneOf(FctAggregator.Judgment.VerdictKind.Machine, 0.5) == FctAggregator.Judgment.VerdictView.VerdictTone.Machine, "呈现: 置信度恰 0.5 不灰（含边界）");
+        Check(FctAggregator.Judgment.VerdictView.ToneOf(FctAggregator.Judgment.VerdictKind.Product, 0.9) == FctAggregator.Judgment.VerdictView.VerdictTone.Product, "呈现: 产品高置信为产品色调");
+        Check(FctAggregator.Judgment.VerdictView.ToneOf(FctAggregator.Judgment.VerdictKind.Aborted, 1.0) == FctAggregator.Judgment.VerdictView.VerdictTone.Neutral, "呈现: 中止恒中性");
+        Check(FctAggregator.Judgment.VerdictView.ToneOf(FctAggregator.Judgment.VerdictKind.Uncertain, 0.9) == FctAggregator.Judgment.VerdictView.VerdictTone.Neutral, "呈现: 不确定恒中性");
+        Check(FctAggregator.Judgment.VerdictView.FeishuToneColor(FctAggregator.Judgment.VerdictView.VerdictTone.Machine) == "blue" && FctAggregator.Judgment.VerdictView.FeishuToneColor(FctAggregator.Judgment.VerdictView.VerdictTone.Product) == "red"
+            && FctAggregator.Judgment.VerdictView.FeishuToneColor(FctAggregator.Judgment.VerdictView.VerdictTone.Neutral) == "grey", "呈现: 飞书色 mapping 蓝/红/灰");
+        Check(FailListPanel.VerdictColor(FctAggregator.Judgment.VerdictView.VerdictTone.Machine) == Theme.Primary
+            && FailListPanel.VerdictColor(FctAggregator.Judgment.VerdictView.VerdictTone.Product) == Theme.Danger
+            && FailListPanel.VerdictColor(FctAggregator.Judgment.VerdictView.VerdictTone.Neutral) == Theme.TextFaint, "呈现: 界面色 mapping 主题蓝/红/灰");
+
+        // ── Chip / Label / KindOf ──
+        Check(FctAggregator.Judgment.VerdictView.Chip(FctAggregator.Judgment.VerdictKind.Machine) == "机台" && FctAggregator.Judgment.VerdictView.Chip(FctAggregator.Judgment.VerdictKind.Product) == "产品" && FctAggregator.Judgment.VerdictView.Chip(FctAggregator.Judgment.VerdictKind.Aborted) == "中止" && FctAggregator.Judgment.VerdictView.Chip(FctAggregator.Judgment.VerdictKind.Uncertain) == "存疑",
+            "呈现: 两字签文案");
+        Check(FctAggregator.Judgment.VerdictView.Label(FctAggregator.Judgment.VerdictKind.Machine, 0.88, false) == "疑似机台误测·88%", $"呈现: 机台标签带置信度（实得「{FctAggregator.Judgment.VerdictView.Label(FctAggregator.Judgment.VerdictKind.Machine, 0.88, false)}」）");
+        Check(FctAggregator.Judgment.VerdictView.Label(FctAggregator.Judgment.VerdictKind.Machine, 0.88, true) == "疑似机台误测·88%·待复测", "呈现: 待复测后缀追加在置信度后");
+        Check(FctAggregator.Judgment.VerdictView.Label(FctAggregator.Judgment.VerdictKind.Product, 0.5, false, withConfidence: false) == "疑似产品不良", "呈现: 窄位省置信度");
+        Check(FctAggregator.Judgment.VerdictView.Label(FctAggregator.Judgment.VerdictKind.Aborted, 0, false) == "中止" && FctAggregator.Judgment.VerdictView.Label(FctAggregator.Judgment.VerdictKind.Uncertain, 0.7, false) == "不确定",
+            "呈现: 中止/不确定不带置信度");
+        Check(FctAggregator.Judgment.VerdictView.KindOf("Machine") == FctAggregator.Judgment.VerdictKind.Machine && FctAggregator.Judgment.VerdictView.KindOf("garbage") == FctAggregator.Judgment.VerdictKind.Uncertain && FctAggregator.Judgment.VerdictView.KindOf(null) == FctAggregator.Judgment.VerdictKind.Uncertain,
+            "呈现: 判定串转枚举，非法/空回退不确定");
+
+        // ── Summarize 组级汇总 ──
+        static Database.VerdictRow Row(long rid, string verdict, double conf, bool awaiting = false, string evJson = "[]") => new()
+        {
+            RecordId = rid, TestName = "KL30", Verdict = verdict, Confidence = conf,
+            AwaitingRetest = awaiting, EvidenceJson = evJson, JudgeVersion = 1, JudgedAt = "2026-11-26 10:00:00",
+        };
+        var empty = FctAggregator.Judgment.VerdictView.Summarize(Array.Empty<Database.VerdictRow>());
+        Check(empty.Total == 0 && empty.Kind == FctAggregator.Judgment.VerdictKind.Uncertain && empty.TopEvidence == "", "呈现: 空组 = 全零不确定");
+        var mac = FctAggregator.Judgment.VerdictView.Summarize(new[] { Row(1, "Machine", 0.6), Row(2, "Machine", 0.8) });
+        Check(mac.Kind == FctAggregator.Judgment.VerdictKind.Machine && mac.MachineCount == 2 && Math.Abs(mac.Confidence - 0.7) < 1e-9,
+            $"呈现: 全机台多数派，置信度取均值（实得 {mac.Confidence:F2}）");
+        var maj = FctAggregator.Judgment.VerdictView.Summarize(new[] { Row(1, "Machine", 0.6), Row(2, "Machine", 0.8), Row(3, "Product", 0.9) });
+        Check(maj.Kind == FctAggregator.Judgment.VerdictKind.Machine && maj.MachineCount == 2 && maj.ProductCount == 1, "呈现: 严格多数机台胜出");
+        var tie = FctAggregator.Judgment.VerdictView.Summarize(new[] { Row(1, "Machine", 0.9), Row(2, "Product", 0.9) });
+        Check(tie.Kind == FctAggregator.Judgment.VerdictKind.Uncertain && tie.Confidence == 0, "呈现: 机台产品平局 = 不确定零置信");
+        var abOnly = FctAggregator.Judgment.VerdictView.Summarize(new[] { Row(1, "Aborted", 1.0) });
+        Check(abOnly.Kind == FctAggregator.Judgment.VerdictKind.Aborted, "呈现: 全中止 = 中止");
+        var abMix = FctAggregator.Judgment.VerdictView.Summarize(new[] { Row(1, "Aborted", 1.0), Row(2, "Machine", 0.8) });
+        Check(abMix.Kind == FctAggregator.Judgment.VerdictKind.Machine && abMix.Total == 2, "呈现: 中止不计票，机台唯一票胜出");
+        var un = FctAggregator.Judgment.VerdictView.Summarize(new[] { Row(1, "Uncertain", 0), Row(2, "Uncertain", 0) });
+        Check(un.Kind == FctAggregator.Judgment.VerdictKind.Uncertain && un.Total == 2, "呈现: 全不确定 = 不确定且计入总数");
+        var awaitRow = FctAggregator.Judgment.VerdictView.Summarize(new[] { Row(1, "Machine", 0.8), Row(2, "Machine", 0.6, awaiting: true) });
+        Check(awaitRow.Awaiting, "呈现: 任一行待复测则组级待复测");
+
+        // TopEvidence：胜出方向里置信度最高行的最强证据
+        var evWeak = FctAggregator.Judgment.VerdictRules.SerializeEvidence(
+            new List<FctAggregator.Judgment.Evidence> { FctAggregator.Judgment.Evidence.Machine("E3", 1.5, "弱证据") });
+        var evStrong = FctAggregator.Judgment.VerdictRules.SerializeEvidence(
+            new List<FctAggregator.Judgment.Evidence>
+            {
+                FctAggregator.Judgment.Evidence.Machine("E2", 3.0, "次强"),
+                FctAggregator.Judgment.Evidence.Machine("E1", 5.0, "强证据"),
+            });
+        var evProd = FctAggregator.Judgment.VerdictRules.SerializeEvidence(
+            new List<FctAggregator.Judgment.Evidence> { FctAggregator.Judgment.Evidence.Product("P1", 4.0, "产品证据不该出现") });
+        var te = FctAggregator.Judgment.VerdictView.Summarize(new[] { Row(1, "Machine", 0.6, evJson: evWeak), Row(2, "Machine", 0.9, evJson: evStrong), Row(3, "Product", 0.5, evJson: evProd) });
+        Check(te.TopEvidence == "强证据", $"呈现: TopEvidence 取最高置信行的最强证据（实得「{te.TopEvidence}」）");
+        var tieEv = FctAggregator.Judgment.VerdictView.Summarize(new[] { Row(1, "Machine", 0.9, evJson: evStrong), Row(2, "Product", 0.9, evJson: evProd) });
+        Check(tieEv.TopEvidence == "", "呈现: 平局无胜出方向，TopEvidence 为空");
+        var abEv = FctAggregator.Judgment.VerdictView.Summarize(new[] { Row(1, "Aborted", 1.0, evJson: evStrong) });
+        Check(abEv.TopEvidence == "", "呈现: 中止组不给证据原文");
+
+        // ── 持久化：RecordId 通道与批量查询 ──
+        {
+            var dir = Path.Combine(work, "view_db");
+            Directory.CreateDirectory(dir);
+            var db = new Database(Path.Combine(dir, "v.db"), setAsCurrent: false);
+            TestRecord FailRec(string sn, string path) => new()
+            {
+                StationId = "FCT1", Model = "G49", Result = "FAIL", TestDate = "20261006", Sn = sn,
+                FailReason = "KL30", BatchTimestamp = "2026-10-06 09:00:00", XmlPath = path,
+                FailedTests = { new FailedTest { Name = "KL30", Value = "1.5", Lolim = "0", Hilim = "1", Unit = "V" } },
+            };
+            var r1 = db.InsertOneReturnId(FailRec("SN-V1", Path.Combine(dir, "v1.xml")));
+            var r2 = db.InsertOneReturnId(FailRec("SN-V2", Path.Combine(dir, "v2.xml")));
+            var details = db.QueryFailItemDetails("FCT1", recentRecords: 100);
+            var d1 = details.FirstOrDefault(d => d.Sn == "SN-V1");
+            Check(d1 != null && d1.RecordId == r1, $"呈现: FAIL 明细带出 record_id（实得 {d1?.RecordId} 期望 {r1}）");
+            var d2 = db.ListRecentFailDetails("KL30", "20261001", "20261031").FirstOrDefault(x => x.Sn == "SN-V2");
+            Check(d2 != null && d2.RecordId == r2, "呈现: 最近明细（报告窗喂数）同样带 record_id");
+
+            static FctAggregator.Judgment.Verdict MkVerdict(FctAggregator.Judgment.VerdictKind kind, double conf)
+                => new() { Kind = kind, Confidence = conf, ScoreMachine = conf * 8, Evidence = new() };
+            db.UpsertVerdict(r1, "KL30", MkVerdict(FctAggregator.Judgment.VerdictKind.Machine, 0.8), 1, "2026-11-26 10:00:00");
+            db.UpsertVerdict(r1, "Iq", MkVerdict(FctAggregator.Judgment.VerdictKind.Product, 0.6), 1, "2026-11-26 10:00:00");
+            db.UpsertVerdict(r2, "KL30", MkVerdict(FctAggregator.Judgment.VerdictKind.Product, 0.7), 1, "2026-11-26 10:00:00");
+            var batch = db.ListVerdictsForRecords(new[] { r1, r2, r1, 0, -5 });
+            Check(batch.Count == 2 && batch[r1].Count == 2 && batch[r2].Count == 1,
+                $"呈现: 批量查询按记录分组、去重且滤掉非正 id（实得 {batch.Count} 组）");
+            Check(string.Compare(batch[r1][0].TestName, batch[r1][1].TestName, StringComparison.OrdinalIgnoreCase) <= 0,
+                "呈现: 批量查询同记录内按测项名排序");
+            Check(db.ListVerdictsForRecords(Array.Empty<long>()).Count == 0
+                && db.ListVerdictsForRecords(new long[] { 0 }).Count == 0, "呈现: 空/全零 id 列表返回空不查库");
+            Check(!db.ListVerdictsForRecords(new[] { 999998L }).ContainsKey(999998), "呈现: 没判过的记录没有条目");
+            try { Directory.Delete(dir, true); } catch { }
+        }
+
+        // ── 飞书单条卡：判定标签 / 判定列 / 依据行 ──
+        {
+            var relaxed = new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+            string J2(object o) => JsonSerializer.Serialize(o, relaxed);
+            var rec = new TestRecord
+            {
+                StationId = "FCT2", Model = "E3002781", Sn = "SNX", Result = "FAIL",
+                BatchTimestamp = "2026-11-26T11:02:00", XmlPath = @"D:\R\v_x.xml",
+            };
+            rec.FailedTests.Add(new FailedTest { Name = "KL30", Value = "1.5", Lolim = "0", Hilim = "1", Unit = "V" });
+            var ctx = new FailCardContext();
+            ctx.VerdictByItem["KL30"] = new Database.VerdictRow
+            {
+                RecordId = 1, TestName = "KL30", Verdict = "Machine", Confidence = 0.8,
+                EvidenceJson = FctAggregator.Judgment.VerdictRules.SerializeEvidence(
+                    new List<FctAggregator.Judgment.Evidence> { FctAggregator.Judgment.Evidence.Machine("E1", 5.0, "该板 14:32 复测 PASS") }),
+                JudgeVersion = 1,
+            };
+            var cardJ = J2(FeishuNotifier.BuildFailCardWith(rec, ctx));
+            Check(cardJ.Contains("疑似机台误测·80%") && cardJ.Contains("\"color\":\"blue\""),
+                "呈现: 单条卡首标签为判定标签（蓝机台）");
+            Check(cardJ.Contains("判定") && cardJ.Contains("疑似机台误测"), "呈现: 单条卡明细表出判定列");
+            Check(cardJ.Contains("依据：该板 14:32 复测 PASS"), "呈现: 单条卡底部给最强依据原文");
+            var noV = J2(FeishuNotifier.BuildFailCardWith(rec, null));
+            Check(!noV.Contains("疑似机台误测") && !noV.Contains("疑似产品不良") && !noV.Contains("依据："),
+                "呈现: 无判定上下文的卡片不出判定标签与依据");
+            var ctxU = new FailCardContext();
+            ctxU.VerdictByItem["KL30"] = new Database.VerdictRow { RecordId = 1, TestName = "KL30", Verdict = "Uncertain", Confidence = 0, JudgeVersion = 1 };
+            var uJ = J2(FeishuNotifier.BuildFailCardWith(rec, ctxU));
+            Check(uJ.Contains("不确定") && uJ.Contains("\"color\":\"grey\""), "呈现: 判过但不确定的卡出灰色不确定标签");
+
+            // ── 飞书批量卡：机台/产品计数标签 + 每片判定列 ──
+            TestRecord B2(string sn, string ts)
+            {
+                var x = new TestRecord { StationId = "FCT2", Model = "E3002781", Sn = sn, BatchTimestamp = ts, XmlPath = $@"D:\R\{sn}.xml" };
+                x.FailedTests.Add(new FailedTest { Name = "KL30", Value = "13.3", Lolim = "14.2", Hilim = "14.6" });
+                return x;
+            }
+            var batchRecs = new[] { B2("BS1", "2026-11-26T10:34:00"), B2("BS2", "2026-11-26T10:34:20") };
+            var vmap = new Dictionary<string, Database.VerdictRow>(StringComparer.OrdinalIgnoreCase)
+            {
+                [@"D:\R\BS1.xml"] = new Database.VerdictRow { RecordId = 1, TestName = "KL30", Verdict = "Machine", Confidence = 0.8, JudgeVersion = 1 },
+                [@"D:\R\BS2.xml"] = new Database.VerdictRow { RecordId = 2, TestName = "KL30", Verdict = "Product", Confidence = 0.7, JudgeVersion = 1 },
+            };
+            var bJ = J2(FeishuNotifier.BuildFailBatchCard(batchRecs, 60, vmap));
+            Check(bJ.Contains("1/2 疑似机台误测") && bJ.Contains("1/2 疑似产品不良"), "呈现: 批量卡头出机台/产品计数标签");
+            Check(bJ.Contains("判定"), "呈现: 批量卡明细表出判定列");
+            var plainBatch = J2(FeishuNotifier.BuildFailBatchCard(batchRecs, 60));
+            Check(!plainBatch.Contains("疑似机台误测") && !plainBatch.Contains("疑似产品不良"),
+                "呈现: 无判定数据的批量卡不出计数标签");
+        }
+
+        // ── 状态栏签名：判定签变化触发重绘 ──
+        {
+            // 与 v3.60 同款：把控件尺寸给足再画，0 高控件绘制必异常（不是因为判定签）
+            using var rail = new StatusRail { Height = 700 };
+            var d1 = new RailData
+            {
+                Station = "FCT1", StatusText = "采集中", Total = 10, Pass = 9, Fail = 1, Yield = 90,
+                LatestFails = { new LiveFailAlert { Id = 7, TimeText = "2026-11-26 11:02:00", FailReason = "KL30", XmlPath = "a.xml" } },
+            };
+            rail.SetData(d1);
+            bool paintsOk(Control c)
+            {
+                try
+                {
+                    using var bmp = new Bitmap(Math.Max(1, c.Width), Math.Max(1, c.Height));
+                    c.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                    return true;
+                }
+                catch { return false; }
+            }
+            Check(paintsOk(rail), "呈现: 状态栏带判定数据离屏绘制无异常");
+            var d2 = new RailData
+            {
+                Station = "FCT1", StatusText = "采集中", Total = 10, Pass = 9, Fail = 1, Yield = 90,
+                LatestFails = { new LiveFailAlert { Id = 7, TimeText = "2026-11-26 11:02:00", FailReason = "KL30", XmlPath = "a.xml" } },
+                VerdictChips = { [7] = ("机台", FctAggregator.Judgment.VerdictView.VerdictTone.Machine) },
+            };
+            rail.SetData(d2);
+            Check(paintsOk(rail), "呈现: 状态栏判定签进数据后绘制无异常（签名含签内容，翻转必重绘）");
         }
     }
 

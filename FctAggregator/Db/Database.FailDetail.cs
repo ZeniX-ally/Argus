@@ -9,6 +9,8 @@ namespace FctAggregator;
 /// </summary>
 public class FailItemDetail
 {
+    /// <summary>test_records.id——v3.65.0 判责呈现层：判定按 (record_id, test_name) 查 fail_verdicts。</summary>
+    public long RecordId;
     public string Model = "";
     public string Sn = "";
     /// <summary>测试 FAIL 时间（fail_items.ts 优先，退回 batch_timestamp）。</summary>
@@ -106,7 +108,7 @@ public sealed partial class Database
                    COALESCE(NULLIF(fi.ts,''), r.batch_timestamp, r.test_date) AS ts,
                    COALESCE(NULLIF(fi.test_name,''), r.fail_reason, '') AS item,
                    fi.value_text, fi.value, fi.lolim, fi.hilim, COALESCE(fi.unit,''),
-                   COALESCE(r.xml_path,''), CASE WHEN fi.id IS NULL THEN 0 ELSE 1 END
+                   COALESCE(r.xml_path,''), CASE WHEN fi.id IS NULL THEN 0 ELSE 1 END, r.id
             FROM test_records r
             LEFT JOIN fail_items fi ON fi.record_id = r.id
             WHERE {string.Join(" AND ", conds)}
@@ -130,6 +132,7 @@ public sealed partial class Database
                 Unit = rd.IsDBNull(8) ? "" : rd.GetString(8),
                 XmlPath = rd.IsDBNull(9) ? "" : rd.GetString(9),
                 HasDetail = !rd.IsDBNull(10) && rd.GetInt64(10) != 0,
+                RecordId = rd.IsDBNull(11) ? 0 : rd.GetInt64(11),
             });
         }
         return list;
@@ -175,7 +178,7 @@ public sealed partial class Database
             SELECT r.model, r.sn,
                    COALESCE(NULLIF(fi.ts,''), r.batch_timestamp, r.test_date) AS ts,
                    COALESCE(NULLIF(fi.test_name,''), r.fail_reason, '') AS item,
-                   fi.value_text, fi.value, fi.lolim, fi.hilim, COALESCE(fi.unit,''), COALESCE(r.xml_path,'')
+                   fi.value_text, fi.value, fi.lolim, fi.hilim, COALESCE(fi.unit,''), COALESCE(r.xml_path,''), r.id
               FROM test_records r
               LEFT JOIN fail_items fi ON fi.record_id = r.id
              WHERE r.result='FAIL' AND {RTestDateRangeClosed}
@@ -201,6 +204,7 @@ public sealed partial class Database
                 Unit = rd.IsDBNull(8) ? "" : rd.GetString(8),
                 XmlPath = rd.IsDBNull(9) ? "" : rd.GetString(9),
                 HasDetail = true,
+                RecordId = rd.IsDBNull(10) ? 0 : rd.GetInt64(10),
             });
         }
         return list;

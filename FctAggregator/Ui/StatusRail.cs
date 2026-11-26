@@ -16,6 +16,8 @@ public sealed class RailData
     public int PendingTodo;
     public double? TaktAvg;
     public List<LiveFailAlert> LatestFails = new();
+    /// <summary>v3.65.0 判定签：record_id →（两字签，色调）。没判过的行没有条目（不显示，不制造噪音）。</summary>
+    public Dictionary<long, (string Text, Judgment.VerdictView.VerdictTone Tone)> VerdictChips = new();
     public string FootRoot = "", FootDb = "", FootVersion = "";
 
     public bool HasToday => Pass + Fail > 0;
@@ -78,7 +80,9 @@ public sealed class StatusRail : Control
         var sig = string.Join("|", d.Station, d.StatusText, d.StatusColor.ToArgb(), d.Total, d.Pass, d.Fail, d.Interrupted,
             d.Yield.ToString("F1"), d.YesterdayPass, d.YesterdayFail, d.LastHourYield?.ToString("F1"), d.DevicesOnline, d.DevicesTotal,
             d.IniFound, d.FirstOfflineText, d.PendingTodo, d.TaktAvg?.ToString("F1"), d.FootRoot, d.FootDb,
-            string.Join(",", d.LatestFails.Select(f => f.Id)));
+            string.Join(",", d.LatestFails.Select(f => f.Id)),
+            // 判定签进签名：同一条 FAIL 判定翻转了也要重绘
+            string.Join(",", d.VerdictChips.Select(kv => $"{kv.Key}:{kv.Value.Text}{(int)kv.Value.Tone}")));
         _d = d;
         if (sig == _sig) return;
         _sig = sig;
@@ -183,8 +187,16 @@ public sealed class StatusRail : Control
                 var time = f.TimeText.Length >= 16 ? f.TimeText.Substring(11, 5) : f.TimeText;
                 TextRenderer.DrawText(g, time, Theme.Small, new Rectangle(PadX, y, 40, 32), Theme.TextFaint,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-                TextRenderer.DrawText(g, ShortName(f.FailReason), Theme.Body, new Rectangle(PadX + 44, y, w - 44, 32), Theme.TextMain,
+                // v3.65.0 判定签贴右缘：两行字宽被它挤窄，颜色机台蓝 / 产品红 / 低置信灰
+                int chipW = 0;
+                if (_d.VerdictChips.TryGetValue(f.Id, out var chip))
+                    chipW = TextRenderer.MeasureText(chip.Text, Theme.Small, Size.Empty, TextFormatFlags.NoPadding).Width + 2;
+                TextRenderer.DrawText(g, ShortName(f.FailReason), Theme.Body, new Rectangle(PadX + 44, y, w - 44 - chipW - 6, 32), Theme.TextMain,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                if (chipW > 0)
+                    TextRenderer.DrawText(g, chip.Text, Theme.Small, new Rectangle(Width - PadX - chipW, y, chipW, 32),
+                        FailListPanel.VerdictColor(chip.Tone),
+                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
                 _hits.Add((r, "fail", f));
                 y += 32;
             }

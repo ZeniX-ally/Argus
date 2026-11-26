@@ -409,6 +409,7 @@ public class MainForm : AppForm
             "error" => "目录未找到",
             _ => "空闲",
         };
+        var fails = s.Alerts.Take(8).ToList();
         var data = new RailData
         {
             Station = string.IsNullOrEmpty(s.StationId) ? "未识别机台" : s.StationId,
@@ -423,12 +424,61 @@ public class MainForm : AppForm
             FirstOfflineText = firstOff == null ? "" : $"{firstOff.Name} · {firstOff.Port}　{DeviceUptime.DescribeOffline(firstOff, DateTime.Now)}",
             PendingTodo = _pendingTodo,
             TaktAvg = s.TodayTaktAvg,
-            LatestFails = s.Alerts.Take(8).ToList(),
+            LatestFails = fails,
+            VerdictChips = BuildVerdictChips(fails),
             FootRoot = "结果目录 " + (rootNow.Length > 0 ? rootNow + (auto ? "（自动识别）" : "") : "未找到"),
             FootDb = "库 " + Path.Combine("data", Path.GetFileName(_engine.Db.DbPath)),
             FootVersion = "v" + AppVersion,
         };
         _rail.SetData(data);
+    }
+
+    // ── v3.65.0 状态栏判定签：缓存按 record_id 存判定行，id 集变化或超过 60 秒后台重取 ──
+    private Dictionary<long, List<Database.VerdictRow>> _verdictCache = new();
+    private string _verdictIds = "";
+    private volatile bool _verdictBusy;
+    private DateTime _verdictAt = DateTime.MinValue;
+
+    /// <summary>给最新 FAIL 列表逐条算两字签：先按行失败原因首项匹配，匹配不上退到全记录汇总。
+    /// 组级判定与 FAIL 页同一份 Summarize；不确定的不出签（噪音）。</summary>
+    private Dictionary<long, (string Text, Judgment.VerdictView.VerdictTone Tone)> BuildVerdictChips(List<LiveFailAlert> fails)
+    {
+        var idsKey = string.Join(",", fails.Select(f => f.Id).OrderBy(x => x));
+        bool stale = (DateTime.Now - _verdictAt).TotalSeconds > 60;
+        if (fails.Count > 0 && (idsKey != _verdictIds || stale)) RefreshVerdictCache(fails, idsKey);
+        var chips = new Dictionary<long, (string, Judgment.VerdictView.VerdictTone)>();
+        foreach (var f in fails)
+        {
+            if (!_verdictCache.TryGetValue(f.Id, out var rows) || rows.Count == 0) continue;
+            var first = StatusRail.ShortName(f.FailReason);
+            var mine = rows.Where(r => r.TestName.Equals(first, StringComparison.OrdinalIgnoreCase)).ToList();
+            var gv = Judgment.VerdictView.Summarize(mine.Count > 0 ? mine : rows);
+            if (gv.Total == 0 || gv.Kind == Judgment.VerdictKind.Uncertain) continue;
+            chips[f.Id] = (Judgment.VerdictView.Chip(gv.Kind) + (gv.Awaiting ? "…" : ""),
+                Judgment.VerdictView.ToneOf(gv.Kind, gv.Confidence));
+        }
+        return chips;
+    }
+
+    private void RefreshVerdictCache(List<LiveFailAlert> fails, string idsKey)
+    {
+        if (_verdictBusy || _engine?.Db == null) return;
+        _verdictBusy = true;
+        _verdictIds = idsKey;
+        _verdictAt = DateTime.Now;
+        var db = _engine.Db;
+        var ids = fails.Select(f => f.Id).ToList();
+        Task.Run(() =>
+        {
+            Dictionary<long, List<Database.VerdictRow>>? fresh = null;
+            try { fresh = db.ListVerdictsForRecords(ids); }
+            catch (Exception ex) { Logger.Warning($"[状态栏] 判定加载失败（界面照显）: {ex.Message}"); }
+            UiAsync.Post(this, () =>
+            {
+                _verdictBusy = false;
+                if (fresh != null) _verdictCache = fresh; // 整体换引用，读侧无锁
+            });
+        });
     }
 
     /// <summary>「实时」页：小时图 + 问题卡。</summary>

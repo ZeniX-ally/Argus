@@ -19,6 +19,8 @@ public sealed class FailCardContext
     public string Ordinal = "";
     /// <summary>测项全名 → 「上次 3.31（回到限内）」类对照。</summary>
     public Dictionary<string, string> PriorByItem = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>测项全名 → 判定行（v3.65.0 判责呈现层）；该记录无判定时为空字典。</summary>
+    public Dictionary<string, Database.VerdictRow> VerdictByItem = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>发卡前查一次本机库（Database.Current）。任何一步失败都只是少一行，不影响发卡。</summary>
     public static FailCardContext? TryLoad(TestRecord r)
@@ -34,16 +36,34 @@ public sealed class FailCardContext
             foreach (var kv in db.CountFailDetailsByName(today, today, r.StationId ?? "")) ctx.TodayByItem[kv.Key] = kv.Value;
         }
         catch (Exception ex) { Logger.Warning($"[飞书推送] 本月次数查询失败（卡片照发）: {ex.Message}"); }
+
+        // v3.65.0 判定：后台队列可能还没轮到这条——发卡前同步补判一次（幂等，判过重判同结果）。
+        // 判责不可用时卡片照发（判定列为空），不拖累告警链路。
+        try
+        {
+            if (db.GetRecordIdsByPaths(new[] { r.XmlPath }).TryGetValue(r.XmlPath ?? "", out var rid) && rid > 0)
+            {
+                var rows = db.ListVerdictsForRecord(rid);
+                if (rows.Count == 0 && AppConfig.Instance.JudgeEnabled)
+                {
+                    Judgment.JudgePipeline.JudgeRecord(db, AppConfig.Instance, rid);
+                    rows = db.ListVerdictsForRecord(rid);
+                }
+                foreach (var v in rows) ctx.VerdictByItem[v.TestName] = v;
+            }
+        }
+        catch (Exception ex) { Logger.Warning($"[飞书推送] 判定查询失败（卡片照发）: {ex.Message}"); }
+
         if (string.IsNullOrWhiteSpace(r.Sn)) return ctx;
         try
         {
-            var place = UnitRetest.Locate(db.ListUnitRuns(r.Sn), r.XmlPath);
+            var place = UnitRetest.Locate(db.ListUnitRuns(r.Sn), r.XmlPath ?? "");
             if (place.Found && place.CountOnDay > 1) ctx.Ordinal = UnitRetest.FormatOrdinal(place);
             var order = (r.BatchTimestamp ?? "").Replace('T', ' ');
             foreach (var t in r.FailedTests)
             {
                 if (string.IsNullOrWhiteSpace(t.Name) || ctx.PriorByItem.ContainsKey(t.Name)) continue;
-                var prior = db.FindPriorItem(r.Sn, t.Name, r.XmlPath, order);
+                var prior = db.FindPriorItem(r.Sn, t.Name, r.XmlPath ?? "", order);
                 if (prior == null) continue;
                 double? cur = UnitRetest.TryNum(t.Value, out var cv) ? cv : null;
                 double? lo = UnitRetest.TryNum(t.Lolim, out var lv) ? lv : prior.Lo;
@@ -113,7 +133,27 @@ public static class FeishuNotifier
         if (records == null || records.Count == 0) return Task.FromResult(FeishuSendOutcome.Skipped);
         if (records.Count == 1) return SendFailAlert(webhookUrl, records[0]);
         var windowSec = Math.Clamp(AppConfig.Instance.FeishuFailMergeWindowSec, 10, 3600);
-        return PostCard(webhookUrl, BuildFailBatchCard(records, windowSec), $"批量 ×{records.Count}");
+        // v3.65.0：逐片判定进合并卡（按 xml_path → record_id → 判定的最强一项）。查不到就空着，卡片照发。
+        Dictionary<string, Database.VerdictRow>? verdicts = null;
+        try
+        {
+            var db = Database.Current;
+            if (db != null)
+            {
+                var ids = db.GetRecordIdsByPaths(records.Select(r => r.XmlPath ?? ""));
+                var all = db.ListVerdictsForRecords(ids.Values);
+                verdicts = new Dictionary<string, Database.VerdictRow>(StringComparer.OrdinalIgnoreCase);
+                foreach (var r in records)
+                {
+                    if (!ids.TryGetValue(r.XmlPath ?? "", out var rid)) continue;
+                    if (!all.TryGetValue(rid, out var rows) || rows.Count == 0) continue;
+                    var best = rows.OrderByDescending(v => v.Confidence).First();
+                    verdicts[r.XmlPath ?? ""] = best;
+                }
+            }
+        }
+        catch (Exception ex) { Logger.Warning($"[飞书推送] 批量判定查询失败（卡片照发）: {ex.Message}"); }
+        return PostCard(webhookUrl, BuildFailBatchCard(records, windowSec, verdicts), $"批量 ×{records.Count}");
     }
 
     public static Task<FeishuSendOutcome> SendStatusChangeAlert(string webhookUrl, MaintenanceRecord rec, string fromStatus, string toStatus)
@@ -277,6 +317,17 @@ public static class FeishuNotifier
         }
 
         var tags = new List<(string, string)>();
+        // v3.65.0 判定标签置顶——「疑似机台误测」是这张卡最值钱的一句话
+        var verdictRows = fails.Count > 0 && ctx != null
+            ? fails.Select(t => ctx.VerdictByItem.GetValueOrDefault(t.Name)).Where(v => v != null).Cast<Database.VerdictRow>().ToList()
+            : new List<Database.VerdictRow>();
+        var groupVerdict = Judgment.VerdictView.Summarize(verdictRows);
+        if (groupVerdict.Total > 0)
+        {
+            var tone = Judgment.VerdictView.ToneOf(groupVerdict.Kind, groupVerdict.Confidence);
+            tags.Insert(0, (Judgment.VerdictView.Label(groupVerdict.Kind, groupVerdict.Confidence, groupVerdict.Awaiting),
+                Judgment.VerdictView.FeishuToneColor(tone)));
+        }
         if (ctx != null && fails.Count > 0)
         {
             var (name, month) = fails.Select(t => (t.Name, RepeatFailMonth.Lookup(ctx.MonthByItem, t.Name)))
@@ -300,19 +351,34 @@ public static class FeishuNotifier
                 var spec = string.IsNullOrWhiteSpace(t.Lolim) && string.IsNullOrWhiteSpace(t.Hilim)
                     ? "—" : $"{FeishuCardV2.Escape(t.Lolim)} ~ {FeishuCardV2.Escape(t.Hilim)}";
                 var dev = Deviation(t.Value, t.Lolim, t.Hilim);
+                var verdict = ctx?.VerdictByItem.GetValueOrDefault(t.Name);
+                var verdictCell = "—";
+                if (verdict != null)
+                {
+                    var vk = Judgment.VerdictView.KindOf(verdict.Verdict);
+                    var vtone = Judgment.VerdictView.ToneOf(vk, verdict.Confidence);
+                    verdictCell = FeishuCardV2.Color(
+                        Judgment.VerdictView.Label(vk, verdict.Confidence, verdict.AwaitingRetest, withConfidence: false),
+                        Judgment.VerdictView.FeishuToneColor(vtone));
+                }
                 return new Dictionary<string, string>
                 {
                     ["item"] = FeishuCardV2.Escape(shortName) + (code.Length > 0 ? "\n" + FeishuCardV2.Grey(code) : ""),
                     ["value"] = string.IsNullOrWhiteSpace(t.Value) ? "—" : FeishuCardV2.Red(FeishuCardV2.Escape(t.Value) + unit),
                     ["spec"] = FeishuCardV2.Grey(spec),
                     ["dev"] = dev.Length > 0 ? FeishuCardV2.Red(dev) : "—",
+                    ["verdict"] = verdictCell,
                 };
             }).ToList();
             elements.Add(FeishuCardV2.Table(new[]
             {
                 new FeishuCardV2.Col("item", "测项"), new FeishuCardV2.Col("value", "测量值", "right", "96px"),
                 new FeishuCardV2.Col("spec", "规格", "left", "96px"), new FeishuCardV2.Col("dev", "偏差", "right", "80px"),
+                new FeishuCardV2.Col("verdict", "判定", "right", "110px"),
             }, rows));
+            // 证据原文一行：给「为什么这么判」一句话答案（取组级最强证据）
+            if (groupVerdict.TopEvidence.Length > 0)
+                elements.Add(FeishuCardV2.Md(FeishuCardV2.Grey("依据：" + FeishuCardV2.Escape(groupVerdict.TopEvidence))));
         }
         else if (!string.IsNullOrWhiteSpace(r.FailReason))
             elements.Add(FeishuCardV2.Kv("失败原因", FeishuCardV2.Escape(Clip(r.FailReason, 200))));
@@ -340,7 +406,8 @@ public static class FeishuNotifier
 
     /// <summary>FAIL 合并卡：一个窗口内多条 FAIL 合成一张——标题直接给判断（多久内几片、集中在哪一项），
     /// 三个大数字（片数 / 时间跨度 / 涉及测项），测项表（片数比例条 + 偏离方向），每片表（时间 / SN / 失败）。</summary>
-    public static object BuildFailBatchCard(IReadOnlyList<TestRecord> recs, int windowSec)
+    public static object BuildFailBatchCard(IReadOnlyList<TestRecord> recs, int windowSec,
+        IReadOnlyDictionary<string, Database.VerdictRow>? verdictsByPath = null)
     {
         if (recs == null || recs.Count == 0) throw new ArgumentException("批量卡至少需要 1 条记录", nameof(recs));
 
@@ -377,6 +444,19 @@ public static class FeishuNotifier
         var tags = new List<(string, string)>();
         if (top.Value is { Count: >= SuspectMinBoards } && span <= TimeSpan.FromMinutes(SuspectMaxMinutes))
             tags.Add(("疑似治具 / 设备问题", "red"));
+        // v3.65.0 判定统计标签：批量里几片疑似机台/几片疑似产品，一眼看清这批要不要追产品
+        if (verdictsByPath is { Count: > 0 })
+        {
+            int vm = 0, vp = 0;
+            foreach (var v in verdictsByPath.Values)
+            {
+                var k = Judgment.VerdictView.KindOf(v.Verdict);
+                if (k == Judgment.VerdictKind.Machine) vm++;
+                else if (k == Judgment.VerdictKind.Product) vp++;
+            }
+            if (vm > 0) tags.Insert(0, ($"{vm}/{verdictsByPath.Count} 疑似机台误测", "blue"));
+            if (vp > 0) tags.Insert(vm > 0 ? 1 : 0, ($"{vp}/{verdictsByPath.Count} 疑似产品不良", "red"));
+        }
         if (byItem.Count > 0) tags.Add(($"{byItem.Count} 个测项", "neutral"));
         if (stations.Count > 1) tags.Add(($"{stations.Count} 台机台", "neutral"));
 
@@ -414,15 +494,28 @@ public static class FeishuNotifier
             elements.Add(FeishuCardV2.Md(FeishuCardV2.Grey($"{noDetail} 片没有测项明细，只有汇总失败原因")));
 
         elements.Add(FeishuCardV2.Md(FeishuCardV2.Grey("每一片")));
-        var boards = recs.Take(BatchMaxRecordsListed).Select(r => new Dictionary<string, string>
+        var boards = recs.Take(BatchMaxRecordsListed).Select(r =>
         {
-            ["time"] = Clock(r.BatchTimestamp),
-            ["sn"] = FeishuCardV2.Escape(Blank(r.Sn)) + (stations.Count > 1 ? " " + FeishuCardV2.Grey(FeishuCardV2.Escape(Blank(r.StationId))) : ""),
-            ["what"] = r.FailedTests.Count > 0 ? $"{r.FailedTests.Count} 项" : FeishuCardV2.Escape(Clip(r.FailReason, 20)),
+            var verdictCell = "—";
+            if (verdictsByPath != null && verdictsByPath.TryGetValue(r.XmlPath ?? "", out var bv))
+            {
+                var vk = Judgment.VerdictView.KindOf(bv.Verdict);
+                verdictCell = FeishuCardV2.Color(
+                    Judgment.VerdictView.Label(vk, bv.Confidence, bv.AwaitingRetest, withConfidence: false),
+                    Judgment.VerdictView.FeishuToneColor(Judgment.VerdictView.ToneOf(vk, bv.Confidence)));
+            }
+            return new Dictionary<string, string>
+            {
+                ["time"] = Clock(r.BatchTimestamp),
+                ["sn"] = FeishuCardV2.Escape(Blank(r.Sn)) + (stations.Count > 1 ? " " + FeishuCardV2.Grey(FeishuCardV2.Escape(Blank(r.StationId))) : ""),
+                ["what"] = r.FailedTests.Count > 0 ? $"{r.FailedTests.Count} 项" : FeishuCardV2.Escape(Clip(r.FailReason, 20)),
+                ["verdict"] = verdictCell,
+            };
         }).ToList();
         elements.Add(FeishuCardV2.Table(new[]
         {
-            new FeishuCardV2.Col("time", "时间", "left", "80px"), new FeishuCardV2.Col("sn", "SN"), new FeishuCardV2.Col("what", "失败", "right", "80px"),
+            new FeishuCardV2.Col("time", "时间", "left", "80px"), new FeishuCardV2.Col("sn", "SN"),
+            new FeishuCardV2.Col("what", "失败", "right", "80px"), new FeishuCardV2.Col("verdict", "判定", "right", "110px"),
         }, boards));
         if (recs.Count > BatchMaxRecordsListed)
             elements.Add(FeishuCardV2.Md(FeishuCardV2.Grey($"另有 {recs.Count - BatchMaxRecordsListed} 片未列出")));

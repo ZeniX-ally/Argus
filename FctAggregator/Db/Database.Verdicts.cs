@@ -69,6 +69,40 @@ public sealed partial class Database
         cmd.ExecuteNonQuery();
     }
 
+    /// <summary>批量取多条记录的全部判定（v3.65.0 呈现层：FAIL 页一次装满屏，不逐条查询）。
+    /// 超 SQLite 变量上限时分块（500 一组）。key = record_id。</summary>
+    public Dictionary<long, List<VerdictRow>> ListVerdictsForRecords(IEnumerable<long> recordIds)
+    {
+        var map = new Dictionary<long, List<VerdictRow>>();
+        var ids = recordIds.Where(x => x > 0).Distinct().ToList();
+        if (ids.Count == 0) return map;
+        using var conn = Open();
+        foreach (var chunk in ids.Chunk(500))
+        {
+            using var cmd = conn.CreateCommand();
+            var names = new List<string>();
+            for (int i = 0; i < chunk.Length; i++)
+            {
+                var p = "@r" + i;
+                cmd.Parameters.AddWithValue(p, chunk[i]);
+                names.Add(p);
+            }
+            cmd.CommandText = $@"
+                SELECT record_id, test_name, verdict, confidence, score_machine, score_product,
+                       evidence_json, awaiting_retest, judged_at, judge_version
+                  FROM fail_verdicts WHERE record_id IN ({string.Join(",", names)})
+                  ORDER BY record_id, test_name COLLATE NOCASE";
+            using var rd = cmd.ExecuteReader();
+            while (rd.Read())
+            {
+                var row = ReadVerdictRow(rd);
+                if (!map.TryGetValue(row.RecordId, out var list)) map[row.RecordId] = list = new List<VerdictRow>();
+                list.Add(row);
+            }
+        }
+        return map;
+    }
+
     /// <summary>取一条记录的全部判定（按 test_name 排序，供 FAIL 页/报告/卡片展示）。</summary>
     public List<VerdictRow> ListVerdictsForRecord(long recordId)
     {
