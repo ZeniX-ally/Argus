@@ -1330,6 +1330,9 @@ class SelfTest
         Console.WriteLine("\n【v3.59.0 自动感知】结果目录 / 机台号 / 库文件 / TDMS / FTS 目录");
         RunAutoDetectTests(work);
 
+        Console.WriteLine("\n【v3.60.0 工业风界面】导航 / 主视觉 / 隐藏页签 / 字体回退");
+        RunIndustrialUiTests();
+
         Console.WriteLine(_fail == 0 ? "\n==== 全部通过 ====" : $"\n==== {_fail} 项失败 ====");
         return _fail == 0 ? 0 : 1;
     }
@@ -1696,7 +1699,8 @@ Argus 统一发布包  v{newer}
             int Lum(Color c) => (c.R + c.G + c.B) / 3;
             var lightBg = Theme.Bg;
             var lightText = Theme.TextMain;
-            Check(lightBg == SystemColors.Control, "主题: 固定浅色模式（Bg=系统控件色，暗黑已移除）");
+            Check(lightBg.ToArgb() == Color.FromArgb(244, 244, 244).ToArgb() && Theme.Surface.ToArgb() == Color.White.ToArgb(),
+                "主题: v3.60.0 工业风浅色——画布 #F4F4F4、面板纯白（不再跟随系统控件色）");
             Check(Math.Abs(Lum(lightText) - Lum(lightBg)) >= 120, $"主题: 浅色模式文字/背景对比度 ≥120（实得 {Math.Abs(Lum(lightText) - Lum(lightBg))}）");
             Check(Theme.Bg != Theme.Surface && Theme.Surface != Theme.TextMain, "主题: Bg/Surface/TextMain 三色互不相同（无撞色）");
             Check(Theme.TextMain.ToArgb() != Theme.Surface.ToArgb() &&
@@ -1712,12 +1716,18 @@ Argus 统一发布包  v{newer}
                 Theme.Apply(f, isPageRoot: true);
                 var bg1 = f.BackColor; var lbl1 = lbl.ForeColor; var dgCell1 = dg.DefaultCellStyle.BackColor;
                 Theme.Apply(f, isPageRoot: true);
-                Check(f.BackColor == bg1 && f.BackColor == Theme.Bg, "主题: Apply 两轮颜色稳定（Bg=系统控件色）");
+                Check(f.BackColor == bg1 && f.BackColor == Theme.Bg, "主题: Apply 两轮颜色稳定（页面根=画布色）");
                 Check(lbl.ForeColor == lbl1 && lbl.ForeColor == Theme.TextMain, "主题: Label 两轮均刷成正文色");
                 Check(dg.DefaultCellStyle.BackColor == dgCell1 && dgCell1 == Theme.Surface, "主题: DataGridView 单元格底=Surface");
-                Check(dg.BackgroundColor == Theme.Bg, "主题: DataGridView 背景=Bg（StyleGrid 走令牌）");
+                Check(dg.BackgroundColor == Theme.Surface && dg.BorderStyle == BorderStyle.None
+                      && dg.CellBorderStyle == DataGridViewCellBorderStyle.SingleHorizontal,
+                    "主题: DataGridView 白底无外框、只留横线（StyleGrid 走令牌）");
+                Check(dg.DefaultCellStyle.SelectionForeColor == Theme.TextMain && dg.DefaultCellStyle.SelectionBackColor == Theme.GridSelection,
+                    "主题: 表格选中行浅蓝底 + 正文色（不再整行反白）");
                 var btn = Theme.MakeButton("测试", 60);
-                Check(btn.FlatStyle == FlatStyle.System, "主题: 按钮 FlatStyle.System 系统原生");
+                Check(btn.FlatStyle == FlatStyle.Flat && btn.FlatAppearance.BorderSize == 1
+                      && btn.FlatAppearance.BorderColor == Theme.BorderHi && btn.BackColor == Theme.Surface,
+                    "主题: 普通按钮白底细边扁平（各系统版本外观一致）");
             }
         }
 
@@ -1725,8 +1735,8 @@ Argus 统一发布包  v{newer}
         {
             Console.WriteLine("\n【颜色令牌】Ui/ 字面量收敛 / 178-179 笔误统一…");
 
-            Check(Theme.BrandRed.ToArgb() == Color.FromArgb(200, 16, 46).ToArgb(),
-                "颜色令牌: BrandRed == #C8102E（FAIL/待办主红）");
+            Check(Theme.BrandRed.ToArgb() == Color.FromArgb(227, 25, 55).ToArgb() && Theme.BrandRed.ToArgb() == Theme.Danger.ToArgb(),
+                "颜色令牌: BrandRed == Danger == #E31937（全界面只有一种红）");
             Check(MaintenanceMeta.SeverityColorOf("minor").ToArgb() == Theme.GrayLight.ToArgb()
                   && TodoGrouping.PriorityColorOf(0).ToArgb() == Theme.GrayLight.ToArgb(),
                 "颜色令牌: 轻微严重度与低优先级共用同一浅灰（原 178/179 相差 1 的笔误已统一）");
@@ -1776,7 +1786,14 @@ Argus 统一发布包  v{newer}
                 Check(primary.FlatStyle == FlatStyle.Flat && !primary.UseVisualStyleBackColor
                       && primary.BackColor == Theme.PrimaryDim && primary.ForeColor == Color.White,
                       "UI-7: primary 按钮走 Flat 上色（Apply 后仍保持，不被 System 风格吞掉）");
-                Check(plain.FlatStyle == FlatStyle.System, "UI-7: 普通按钮保持系统原生外观");
+                Check(plain.FlatStyle == FlatStyle.Flat && plain.BackColor == Theme.Surface && plain.ForeColor == Theme.TextMain
+                      && (plain.Tag as string) != Theme.PrimaryTag,
+                      "UI-7: 普通按钮 Apply 后仍是白底扁平（不被改成 primary，也不回到系统原生）");
+                var dark = new Button { Text = "深色", BackColor = Theme.NearBlack, ForeColor = Color.White };
+                f.Controls.Add(dark);
+                Theme.Apply(f, isPageRoot: true);
+                Check(dark.BackColor == Theme.NearBlack && dark.ForeColor == Color.White && dark.FlatStyle == FlatStyle.Flat,
+                      "UI-7: 自管深色底按钮（如「从FAIL选择故障」）Apply 后保留深底白字");
                 Theme.SetButtonPrimary(primary, false);
                 Check(primary.BackColor == Theme.Surface && primary.FlatStyle == FlatStyle.Flat,
                       "UI-7: 运行时切回非高亮态仍能上色（树形/表格切换按钮依赖此行为）");
@@ -6458,5 +6475,414 @@ Argus 统一发布包  v{newer}
         // ── 配置契约：识别结果不进 AppConfig（不会被 Save 写回 config.json） ──
         Check(!typeof(AppConfig).GetProperties().Any(p => p.Name.Contains("Detect", StringComparison.OrdinalIgnoreCase)),
             "配置契约：自动感知不进 AppConfig（不会被 Save 写回 config.json）");
+    }
+
+    static void RunIndustrialUiTests()
+    {
+        static bool PaintsOk(Control c)
+        {
+            try
+            {
+                using var bmp = new Bitmap(Math.Max(1, c.Width), Math.Max(1, c.Height));
+                c.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                return true;
+            }
+            catch { return false; }
+        }
+
+        // ── 字体回退：候选都没装时返回最后一个，不抛 ──
+        Check(Theme.PickFamily("__不存在的字体A__", "__不存在的字体B__") == "__不存在的字体B__",
+            "字体回退: 候选都未安装时返回最后一个候选");
+        Check(Theme.PickFamily("__不存在的字体__", "Microsoft YaHei UI", "x") == "Microsoft YaHei UI",
+            "字体回退: 跳过未安装候选，取第一个已安装的");
+        Check(Theme.Display.Size >= 36F && Theme.Number.Size > Theme.NumberSmall.Size,
+            $"字体: 主数字 ≥36pt 且 Number > NumberSmall（实得 {Theme.Display.Size}/{Theme.Number.Size}/{Theme.NumberSmall.Size}）");
+        Check(!Theme.PageTitle.Bold && !Theme.SectionTitle.Bold && !Theme.Tiny.Bold,
+            "字体: 页面 / 区块标题与最小字号不加粗（靠字号分层级）");
+
+        // ── 颜色：语义色可作文字色（白底 ≥4.5:1） ──
+        double Rel(Color c)
+        {
+            double Ch(double v) => v <= 0.03928 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+            return 0.2126 * Ch(c.R / 255.0) + 0.7152 * Ch(c.G / 255.0) + 0.0722 * Ch(c.B / 255.0);
+        }
+        double OnWhite(Color c) => 1.05 / (Rel(c) + 0.05);
+        foreach (var (name, c) in new[] { ("Danger", Theme.Danger), ("Success", Theme.Success), ("Warning", Theme.Warning),
+                                          ("Primary", Theme.Primary), ("TextFaint", Theme.TextFaint) })
+            Check(OnWhite(c) >= 4.5, $"颜色: {name} 白底对比度 ≥4.5:1（实得 {OnWhite(c):F2}）");
+
+        // ── DrawCard 不能吞掉调用方的抗锯齿设置（否则后面的圆点 / 折线全是锯齿） ──
+        using (var bmp = new Bitmap(40, 40))
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            Theme.DrawCard(g, new Rectangle(0, 0, 40, 40));
+            Check(g.SmoothingMode == System.Drawing.Drawing2D.SmoothingMode.AntiAlias,
+                "DrawCard: 画完恢复调用方的 SmoothingMode");
+        }
+
+        // ── NavBar：布局 / 角标 / 点击 / 键盘 ──
+        using (var nav = new NavBar(new[] { "总览", "待办", "设备" }) { Bounds = new Rectangle(0, 0, 400, 52) })
+        {
+            var r0 = nav.ItemBounds();
+            Check(r0.Length == 3 && r0[0].Right == r0[1].Left && r0[1].Right == r0[2].Left && r0.All(r => r.Height == 52),
+                "导航: 各项首尾相接、满高（点击区与绘制同一份布局）");
+            nav.SetBadge(1, 4);
+            var r1 = nav.ItemBounds();
+            Check(nav.BadgeOf(1) == 4 && r1[1].Width > r0[1].Width, "导航: 角标数字计入该项宽度");
+            nav.SetBadge(1, 0);
+            Check(nav.BadgeOf(1) == 0 && nav.ItemBounds()[1].Width == r0[1].Width, "导航: 角标清零后宽度复原");
+
+            int requested = -1;
+            nav.PageRequested += i => requested = i;
+            var mid = new Point(r0[2].X + r0[2].Width / 2, 26);
+            typeof(Control).GetMethod("OnMouseMove", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .Invoke(nav, new object[] { new MouseEventArgs(MouseButtons.None, 0, mid.X, mid.Y, 0) });
+            Check(PaintsOk(nav), "导航: 离屏绘制无异常");
+            typeof(Control).GetMethod("OnMouseClick", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .Invoke(nav, new object[] { new MouseEventArgs(MouseButtons.Left, 1, mid.X, mid.Y, 0) });
+            Check(requested == 2, $"导航: 点击第 3 项请求切到页 2（实得 {requested}）");
+
+            nav.Selected = 0;
+            typeof(Control).GetMethod("OnKeyDown", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .Invoke(nav, new object[] { new KeyEventArgs(Keys.Left) });
+            Check(requested == 2, "导航: 首项按左键循环到末项");
+            nav.Selected = 2;
+            typeof(Control).GetMethod("OnKeyDown", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .Invoke(nav, new object[] { new KeyEventArgs(Keys.Right) });
+            Check(requested == 0, "导航: 末项按右键循环到首项");
+            Check(nav.AccessibleRole == AccessibleRole.PageTabList, "导航: 无障碍角色为页签列表");
+        }
+
+        // ── 隐藏系统页签头：页面铺满控件 ──
+        using (var host = new Form { Width = 600, Height = 400 })
+        using (var tabs = new BufferedTabControl { Dock = DockStyle.Fill, HideHeaders = true })
+        {
+            tabs.TabPages.Add(new TabPage("A"));
+            tabs.TabPages.Add(new TabPage("B"));
+            host.Controls.Add(tabs);
+            _ = host.Handle; _ = tabs.Handle;
+            var dr = tabs.DisplayRectangle;
+            Check(dr.Top <= 2 && dr.Height >= tabs.ClientSize.Height - 4,
+                $"隐藏页签: DisplayRectangle 铺满客户区（实得 {dr}，客户区 {tabs.ClientSize}）");
+        }
+        using (var host2 = new Form { Width = 600, Height = 400 })
+        using (var tabs2 = new BufferedTabControl { Dock = DockStyle.Fill })
+        {
+            tabs2.TabPages.Add(new TabPage("A"));
+            host2.Controls.Add(tabs2);
+            _ = host2.Handle; _ = tabs2.Handle;
+            Check(tabs2.DisplayRectangle.Top > 10, "隐藏页签: 默认不隐藏（其它窗体里的 TabControl 行为不变）");
+        }
+
+        // ── TodayHero：良率显示 / 低良率转红 / 无变化不重绘 ──
+        using (var hero = new TodayHero { Bounds = new Rectangle(0, 0, 1200, 156) })
+        {
+            Check(PaintsOk(hero), "主视觉: 初始（无数据）离屏绘制无异常");
+            Check(hero.SetData(0, 0, 0, 3, 0, "", "") && hero.YieldText == "—" && !hero.YieldLow,
+                "主视觉: 只有中断、没有 PASS/FAIL 时良率显示「—」且不判低");
+            Check(hero.SetData(100, 98, 2, 0, 98.0, "E3002781  100 件  FAIL 2", "今日节拍  —") && hero.YieldText == "98.0%" && !hero.YieldLow,
+                "主视觉: 98.0% 不判低");
+            int gen = hero.PaintGeneration;
+            Check(!hero.SetData(100, 98, 2, 0, 98.0, "E3002781  100 件  FAIL 2", "今日节拍  —") && hero.PaintGeneration == gen,
+                "主视觉: 数据不变不重绘（不增代际）");
+            hero.SetData(100, 90, 10, 1, 90.0, "m", "t");
+            Check(hero.YieldLow && hero.ValueOf(0) == "100" && hero.ValueOf(2) == "10" && hero.ValueOf(3) == "1",
+                "主视觉: 90% 低于 95% 阈值判低，四个计数按序填入");
+            Check(TodayHero.LowYieldThreshold == 95.0, "主视觉: 低良率阈值与小时图低良率点同为 95%");
+            hero.SetData(12345, 12000, 345, 0, 97.2, "很长的型号行 " + new string('E', 200), new string('T', 300));
+            Check(hero.ValueOf(0) == "12,345" && PaintsOk(hero), "主视觉: 千分位 + 超长文字离屏绘制无异常");
+            Check(hero.AccessibleDescription?.Contains("97.2%") == true, "主视觉: 读屏描述含良率");
+            hero.Width = 500;
+            Check(PaintsOk(hero), "主视觉: 窄宽度（500px）离屏绘制无异常");
+        }
+
+        // ── 紧凑设备行 / 普通设备卡都能画 ──
+        using (var card = new DeviceCard { Bounds = new Rectangle(0, 0, 360, 36), Compact = true })
+        {
+            card.Bind(new DeviceInfo { Name = "DMM", Port = "COM11", Type = "com", Online = false });
+            Check(PaintsOk(card), "设备行: 紧凑模式离屏绘制无异常");
+        }
+        using (var card2 = new DeviceCard { Bounds = new Rectangle(0, 0, 220, 200) })
+        {
+            card2.Bind(new DeviceInfo { Name = "Oscilloscope", Port = "USB0::0x0699", Type = "usb" });
+            Check(PaintsOk(card2), "设备卡: 普通模式离屏绘制无异常");
+        }
+
+        // ── 细进度条 ──
+        using (var bar = new ThinProgress { Bounds = new Rectangle(0, 0, 300, 3) })
+        {
+            bar.SetProgress(150, 0);
+            Check(PaintsOk(bar), "细进度条: max=0 不除零");
+            bar.SetIndeterminate();
+            Check(PaintsOk(bar), "细进度条: 不确定态离屏绘制无异常");
+        }
+
+        RunPageLayoutTests(PaintsOk);
+        RunCockpitTests(PaintsOk);
+    }
+
+    /// <summary>v3.60.0 驾驶舱结构：问题卡规则 / 掉线时长 / 状态栏 / FAIL 按测项合并 / 刻度条 / 分段 / 收件箱 / 报告折叠。</summary>
+    static void RunCockpitTests(Func<Control, bool> paintsOk)
+    {
+        Console.WriteLine("\n【v3.60.0 驾驶舱】问题卡 / 掉线时长 / 状态栏 / FAIL 合并 / 刻度条 / 收件箱 / 报告");
+
+        // ── 问题卡规则 ──
+        var ok = IssueBuilder.Build(new IssueInputs { TodayTotal = 120, TodayYield = 99.2 });
+        Check(ok.Count == 1 && ok[0].Severity == IssueSeverity.Info && ok[0].Meta.Contains("120 件") && ok[0].Actions.Count == 0,
+            "问题卡: 什么都正常时只有一张「现在没有要处理的事」，带今天件数");
+        var err = IssueBuilder.Build(new IssueInputs { Status = "error", ResultsRootEvidence = "配置的 D:\\Results 不存在", PendingTodo = 2 });
+        Check(err[0].Title == "结果目录未找到" && err[0].Severity == IssueSeverity.Critical && err[0].Meta.Contains("D:\\Results")
+              && err[0].Actions.Any(a => a.Key == "diag"), "问题卡: 结果目录未找到排第一，带识别证据和「看诊断」");
+        Check(err.Count == 2 && err[1].Kind == "待确认", "问题卡: 待确认待办排在紧急卡之后");
+        DeviceInfo Dev(string n, string p) => new() { Name = n, Port = p, Type = "com", Online = false };
+        var two = IssueBuilder.Build(new IssueInputs { OfflineDevices = { (Dev("DMM", "COM11"), "掉线 12 分钟"), (Dev("PLC", "COM14"), "") } });
+        Check(two.Count(i => i.Kind == "设备掉线") == 2 && two[0].Title == "DMM · COM11" && two[0].Meta.StartsWith("掉线 12 分钟"),
+            "问题卡: 掉线 ≤2 台时每台一张卡，带掉线时长");
+        var many = new IssueInputs();
+        for (int i = 0; i < 6; i++) many.OfflineDevices.Add((Dev($"D{i}", $"COM{i}"), ""));
+        var manyCards = IssueBuilder.Build(many);
+        Check(manyCards.Count(i => i.Kind == "设备掉线") == 1 && manyCards[0].Title == "6 路 COM 掉线" && manyCards[0].Meta.Contains("等 6 台"),
+            "问题卡: 多路同时掉线合成一张，提示先查集线器");
+        var rep = new IssueInputs
+        {
+            TopFails =
+            {
+                new TopFailItem { FailItem = "A", Count = 1 }, new TopFailItem { FailItem = "B", Count = 2 },
+                new TopFailItem { FailItem = "C", Count = 3 }, new TopFailItem { FailItem = "D", Count = 1 },
+            },
+        };
+        rep.MonthCounts["D"] = RepeatFailMonth.Threshold;
+        var repCards = IssueBuilder.Build(rep);
+        Check(!repCards.Any(i => i.Title == "A"), "问题卡: 今天 1 次且本月未到门槛的测项不出卡");
+        Check(repCards.First(i => i.Title == "B").Severity == IssueSeverity.Warning, "问题卡: 今天 2 次 = 注意");
+        Check(repCards.First(i => i.Title == "C").Severity == IssueSeverity.Critical, "问题卡: 今天 3 次 = 紧急");
+        Check(repCards.First(i => i.Title == "D").Severity == IssueSeverity.Critical && repCards.First(i => i.Title == "D").Meta.Contains("本月 5 次"),
+            "问题卡: 本月达到重复门槛 = 紧急（即使今天只 1 次）");
+        Check(repCards.First(i => i.Title == "C").Actions[0].Key == "fail:C", "问题卡: 重复 FAIL 的主操作跳到 FAIL 页该测项");
+        Check(repCards.IndexOf(repCards.First(i => i.Title == "B")) > repCards.IndexOf(repCards.First(i => i.Title == "D")),
+            "问题卡: 紧急排在注意之前");
+        var flood = new IssueInputs { PendingTodo = 3, IniFound = false, BaselineAlerts = { "x", "y" } };
+        for (int i = 0; i < 8; i++) flood.TopFails.Add(new TopFailItem { FailItem = $"T{i}", Count = 4 });
+        Check(IssueBuilder.Build(flood).Count == IssueBuilder.MaxCards, "问题卡: 最多 6 张");
+
+        // ── 掉线时长 ──
+        DeviceUptime.Reset();
+        var t0 = new DateTime(2026, 11, 26, 10, 0, 0);
+        var dmm = new DeviceInfo { Name = "DMM", Port = "COM11", Type = "com", Online = false };
+        var temp = new DeviceInfo { Name = "Temp", Port = "COM1", Type = "com", Online = true };
+        DeviceUptime.Observe(new[] { dmm, temp }, t0);
+        Check(DeviceUptime.DescribeOffline(dmm, t0.AddMinutes(3)) == "至少掉线 3 分钟", "掉线时长: 启动时就掉线的标「至少」");
+        Check(DeviceUptime.DescribeOffline(temp, t0.AddMinutes(3)) == "", "掉线时长: 在线设备不显示");
+        var tempOff = new DeviceInfo { Name = "Temp", Port = "COM1", Type = "com", Online = false };
+        DeviceUptime.Observe(new[] { dmm, tempOff }, t0.AddMinutes(5));
+        Check(DeviceUptime.DescribeOffline(tempOff, t0.AddMinutes(17)) == "掉线 12 分钟", "掉线时长: 看到在线→掉线的跳变后给准确时长");
+        Check(DeviceUptime.DescribeOffline(tempOff, t0.AddMinutes(5).AddSeconds(20)) == "刚刚掉线", "掉线时长: 不到 1 分钟写「刚刚掉线」");
+        DeviceUptime.Observe(new[] { dmm, tempOff }, t0.AddMinutes(30));
+        Check(DeviceUptime.DescribeOffline(tempOff, t0.AddMinutes(30)) == "掉线 25 分钟", "掉线时长: 状态没变不重置起点");
+        DeviceUptime.Observe(new[] { tempOff }, t0.AddMinutes(31));
+        Check(DeviceUptime.OfflineSince(dmm) == null, "掉线时长: 探测里消失的设备删掉");
+        Check(DeviceUptime.FormatDuration(TimeSpan.FromMinutes(125)) == "2 小时 5 分" && DeviceUptime.FormatDuration(TimeSpan.FromHours(3)) == "3 小时"
+              && DeviceUptime.FormatDuration(TimeSpan.FromDays(2.5)) == "2 天", "掉线时长: 小时 / 天格式");
+        DeviceUptime.Reset();
+
+        // ── 状态栏数据 ──
+        var rd = new RailData { Pass = 97, Fail = 3, Yield = 97.0, YesterdayPass = 99, YesterdayFail = 1 };
+        Check(rd.CompareYesterday() == "比昨天低 2.0%" && rd.YieldLow == false, "状态栏: 比昨天低 2.0%（97% 不判低）");
+        rd.Yield = 99.0;
+        Check(rd.CompareYesterday() == "与昨天持平", "状态栏: 差不到 0.05% 写持平");
+        Check(new RailData { Pass = 5, Fail = 0, Yield = 100 }.CompareYesterday() == "", "状态栏: 昨天没数据不对照");
+        var hours = Enumerable.Range(0, 24).Select(h => new HourlyStatItem { Hour = h, Pass = h is 9 or 10 ? 9 : 0, Fail = h == 10 ? 1 : 0 }).ToList();
+        Check(RailData.LastHour(hours, 14) is double lh && Math.Abs(lh - 90.0) < 0.01, "状态栏: 上一小时 = 最近一个有产出的小时");
+        Check(RailData.LastHour(hours, 8) == null, "状态栏: 之前没有产出返回空");
+        Check(StatusRail.ShortName("A; B; C") == "A" && StatusRail.ShortName("") == "—", "状态栏: 多项失败原因只显示第一项");
+
+        using (var rail = new StatusRail { Height = 700 })
+        {
+            rail.SetData(new RailData
+            {
+                Station = "FCT2", StatusText = "采集中", Total = 312, Pass = 300, Fail = 8, Interrupted = 2, Yield = 97.4,
+                DevicesOnline = 9, DevicesTotal = 10, FirstOfflineText = "DMM · COM11　掉线 12 分钟", PendingTodo = 4,
+                LatestFails = { new LiveFailAlert { Id = 1, TimeText = "2026-11-26 11:02:00", FailReason = "Vref_3V3(DMM)", XmlPath = "a.xml" } },
+            });
+            Check(paintsOk(rail), "状态栏: 离屏绘制无异常");
+            var keys = rail.Hits.Select(h => h.Key).ToList();
+            Check(keys.Contains("device") && keys.Contains("todo") && keys.Contains("live") && keys.Count(k => k == "fail") == 1,
+                "状态栏: 设备 / 待办 / 良率 / 每条最新 FAIL 都可点");
+            Check(rail.Hits.First(h => h.Key == "fail").Fail?.XmlPath == "a.xml", "状态栏: FAIL 行带着报告路径");
+            Check(rail.AccessibleDescription?.Contains("97.4%") == true && rail.Width == StatusRail.RailWidth, "状态栏: 读屏描述含良率、宽度固定");
+        }
+
+        // ── FAIL 按测项合并 ──
+        FailItemDetail D(string name, string t, double? v, double? lo = 14.2, double? hi = 14.6) =>
+            new() { TestName = name, Ts = t, Value = v, LoLim = lo, HiLim = hi, Unit = "V", HasDetail = true, Sn = "SN" + t };
+        var rows = new List<FailItemDetail>
+        {
+            D("KL30", "2026-11-26 10:34:00", 13.3), D("KL30", "2026-11-26 08:07:00", 9.99), D("KL30", "2026-11-25 09:00:00", 13.5),
+            D("Iq", "2026-11-26 11:00:00", -1.2, -0.5, 0.5), D("Iq", "2026-11-26 09:00:00", 9.9, -0.5, 0.5),
+            D("Vref", "2026-11-01 12:00:00", 2.9, 3.2, 3.4),
+        };
+        var all = FailGroup.Build(rows, r => r.Ts, null, new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["KL30"] = 6 });
+        Check(all.Select(g => g.Name).SequenceEqual(new[] { "KL30", "Iq", "Vref" }), "FAIL 合并: 次数多的在前");
+        var kl = all[0];
+        Check(kl.Items.Count == 3 && kl.LastTime == "2026-11-26 10:34:00" && kl.Month == 6, "FAIL 合并: 组内时间倒序、带本月次数");
+        Check(kl.Direction == "全部低于下限" && all[1].Direction == "有高有低" && all[2].Direction == "低于下限", "FAIL 合并: 偏离方向");
+        Check(kl.LimitText == "14.2 ~ 14.6 V" && kl.ValueRangeText == "9.99 ~ 13.5 V", "FAIL 合并: 限值与测量值范围文案");
+        var todayOnly = FailGroup.Build(rows, r => r.Ts, FailListPanel.PeriodStart(0, new DateTime(2026, 11, 26)));
+        Check(todayOnly.Sum(g => g.Items.Count) == 4 && !todayOnly.Any(g => g.Name == "Vref"), "FAIL 合并: 「今天」只取今天的明细");
+        Check(FailListPanel.PeriodStart(1, new DateTime(2026, 11, 26)) == "2026-11-20 00:00:00"
+              && FailListPanel.PeriodStart(2, new DateTime(2026, 11, 26)) == "2026-11-01 00:00:00"
+              && FailListPanel.PeriodStart(3, DateTime.Today) == null, "FAIL 合并: 近 7 天 / 本月 / 全部的起点");
+        var tie = FailGroup.Build(new[] { D("X", "2026-11-26 08:00:00", 1), D("Y", "2026-11-26 09:00:00", 1) }, r => r.Ts, null);
+        Check(tie[0].Name == "Y", "FAIL 合并: 同次数时最近发生的在前");
+
+        // ── 限值刻度条 ──
+        var (mn, mx) = RangeGauge.Domain(14.2, 14.6, new[] { 9.99 });
+        Check(mn < 9.99 && mx > 14.6, "刻度条: 坐标范围包住限值和所有测量值");
+        Check(RangeGauge.Map(mn, mn, mx, 0, 100) == 0 && RangeGauge.Map(mx, mn, mx, 0, 100) == 100 && RangeGauge.Map(5, 5, 5, 0, 100) == 50,
+            "刻度条: 映射两端对齐，范围为零时居中");
+        Check(RangeGauge.IsOut(13.3, 14.2, 14.6) && !RangeGauge.IsOut(14.4, 14.2, 14.6) && RangeGauge.IsOut(15, null, 14.6) && !RangeGauge.IsOut(15, null, null),
+            "刻度条: 超限判定（单边限值 / 无限值）");
+        Check(RangeGauge.Fmt(0.70000001) == "0.7" && RangeGauge.Fmt(123456) == "1.23E+5", "刻度条: 数值格式");
+        var (smin, smax) = RangeGauge.Domain(1, 1, new[] { 1.0 });
+        Check(smax > smin, "刻度条: 上下限相等（1 ~ 1）时坐标仍有宽度");
+        using (var gauge = new RangeGauge { Bounds = new Rectangle(0, 0, 300, 40), LabelValues = true })
+        {
+            gauge.SetData(14.2, 14.6, new[] { 13.3, double.NaN, 9.99 }, 0);
+            Check(paintsOk(gauge), "刻度条: 含 NaN 的数据离屏绘制无异常");
+            gauge.SetData(null, null, Array.Empty<double>());
+            Check(paintsOk(gauge), "刻度条: 无限值无数据绘制无异常");
+        }
+
+        // ── 分段选择 ──
+        using (var seg = new Segmented(new[] { "今天", "本月" }))
+        {
+            int fired = -1;
+            seg.SelectedChanged += i => fired = i;
+            var w0 = seg.Width;
+            seg.SetCount(0, 12);
+            Check(seg.LabelOf(0) == "今天 12" && seg.Width > w0, "分段: 带数字后变宽");
+            seg.Selected = 5;
+            Check(seg.Selected == 1 && fired == 1, "分段: 越界选择夹到最后一项并触发事件");
+            fired = -1;
+            seg.Selected = 1;
+            Check(fired == -1, "分段: 选同一项不重复触发");
+            var w1 = seg.Width;
+            seg.Font = Theme.CachedFont("Microsoft YaHei UI", 12F);
+            Check(seg.Width > w1, "分段: 换大字体后重新量宽度（不截断最后一项）");
+        }
+
+        // ── 待办收件箱 ──
+        var snap = new MaintenanceBoard.BoardSnapshot();
+        snap.Todos.Add(new TodoItem { Id = 1, Title = "KL30" });
+        snap.Columns["open"] = new List<MaintenanceRecord> { new() { Id = 7, FailItem = "Iq", Status = "open" } };
+        snap.Columns["resolved"] = new List<MaintenanceRecord>();
+        Check(MaintenancePanel.EntriesFor(snap, 0).Single().Todo?.Title == "KL30", "收件箱: 「待确认」只列未确认待办");
+        Check(MaintenancePanel.EntriesFor(snap, 1).Single().Record?.Id == 7, "收件箱: 「待办」列状态为 open 的维修记录");
+        Check(MaintenancePanel.EntriesFor(snap, 3).Count == 0 && MaintenancePanel.EntriesFor(snap, 4).Count == 0, "收件箱: 空状态 / 缺列不抛");
+        Check(typeof(MaintenanceBoard).GetMethod("LoadSnapshotFor", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static) != null,
+            "收件箱: 与看板共用同一个静态加载入口");
+
+        // ── 报告：只看失败附近 / 失败项卡 ──
+        var mask = FctFailRanker.XmlViewerForm.NearMask(new[] { false, false, false, true, false, false, false, false, false, true });
+        Check(mask.SequenceEqual(new[] { false, true, true, true, true, true, false, true, true, true }), "报告: 失败项前后各留 2 行");
+        Check(FctFailRanker.XmlViewerForm.NearMask(new bool[5]).All(b => !b), "报告: 没有失败项时全部折叠（由默认「全部」模式兜底）");
+        using (var card = new FctFailRanker.FailItemCard("Vref_3V3(DMM)", "2.9442", "3.2", "3.4", "V", 6, "较上次 ↓0.37") { Width = 340 })
+        {
+            Check(card.Deviation == "低于下限 0.2558", "报告失败卡: 低于下限多少");
+            Check(paintsOk(card), "报告失败卡: 离屏绘制无异常");
+        }
+        Check(new FctFailRanker.FailItemCard("x", "15", "13.7", "14.7", "", 0, "").Deviation == "高于上限 0.3", "报告失败卡: 高于上限多少");
+        Check(new FctFailRanker.FailItemCard("x", "NaNx", "1", "2", "", 0, "").Deviation == "", "报告失败卡: 非数字测量值不算偏离");
+
+        // ── 实时页 ──
+        using (var live = new LivePage { Bounds = new Rectangle(0, 0, 1100, 640) })
+        {
+            live.SetIssues(IssueBuilder.Build(rep));
+            Check(live.CurrentIssues.Count == 3, "实时页: 问题卡数量与规则一致");
+            var before = live.CurrentIssues;
+            live.SetIssues(IssueBuilder.Build(rep));
+            Check(ReferenceEquals(before, live.CurrentIssues), "实时页: 问题没变不重建卡片");
+            Check(paintsOk(live), "实时页: 离屏绘制无异常");
+        }
+    }
+
+    /// <summary>v3.60.0 页面重排：页头 / 键值清单 / 设备页一句话与排序 / FAIL 时间列 / 工具条外观 / 各页可构造可绘制。</summary>
+    static void RunPageLayoutTests(Func<Control, bool> paintsOk)
+    {
+        // ── 页头 ──
+        using (var header = new PageHeader { Width = 900 })
+        {
+            Check((header.Tag as string) == Theme.SkipTag && header.BackColor == Theme.Bg,
+                "页头: 坐在画布上且打 SkipTag（Theme.Apply 不会刷成白块）");
+            header.Headline = "9 路 COM 掉线";
+            header.HeadlineColor = Theme.Danger;
+            header.Detail = "1 路在线";
+            var b1 = header.AddAction(Theme.MakeButton("A", 60));
+            var b2 = header.AddAction(Theme.MakeButton("B", 60, primary: true));
+            Check(header.Headline == "9 路 COM 掉线" && header.HeadlineColor == Theme.Danger && header.Detail == "1 路在线",
+                "页头: 标题 / 颜色 / 说明可读回");
+            Check(b1.Parent == b2.Parent && b1.Parent!.Controls.IndexOf(b1) < b1.Parent.Controls.IndexOf(b2),
+                "页头: 操作按添加顺序排列（主操作最后加、在最右）");
+            var box = header.AddAction(new TextBox());
+            Check(box.Margin.Top > b1.Margin.Top, "页头: 输入框比按钮下移几像素与按钮对齐");
+        }
+
+        // ── 键值清单 ──
+        using (var info = new InfoList { Bounds = new Rectangle(0, 0, 320, 400) })
+        {
+            Check(paintsOk(info), "键值清单: 空清单绘制无异常");
+            info.SetItems(new (string, string, Color?)[] { ("文件", @"C:\FTS\Apps\PEU\Cfg\FCT.ini", null), ("型号", new string('E', 300), null), ("空值", "", Theme.Danger) });
+            Check(info.Items.Count == 3 && paintsOk(info), "键值清单: 长值自动换行、空值显示「—」绘制无异常");
+            Check(info.AccessibleDescription?.Contains("文件：") == true, "键值清单: 读屏描述含键名");
+        }
+
+        // ── 设备页：一句话 + 排序 ──
+        var devs = new List<DeviceInfo>
+        {
+            new() { Name = "Temp", Type = "com", Online = true },
+            new() { Name = "Osc", Type = "usb" },
+            new() { Name = "DMM", Type = "com", Online = false },
+            new() { Name = "Arb", Type = "com", Online = false },
+        };
+        var s1 = DeviceStatusPanel.Summarize(new FctIniData { Found = true, Devices = devs });
+        Check(s1.Headline == "2 路 COM 掉线" && s1.Bad && s1.Detail.Contains("1 路在线，共 3 路") && s1.Detail.Contains("USB 1 台"),
+            $"设备页: 有掉线时一句话先说掉几路（实得「{s1.Headline}」「{s1.Detail}」）");
+        var s2 = DeviceStatusPanel.Summarize(new FctIniData { Found = true, Devices = devs.Where(d => d.Online || d.Type == "usb").ToList() });
+        Check(s2.Headline == "1 路 COM 全部在线" && !s2.Bad, "设备页: 全部在线时说总数且不标红");
+        var s3 = DeviceStatusPanel.Summarize(new FctIniData { Found = false, Error = "路径不存在" });
+        Check(s3.Headline == "未找到 FCT.ini" && s3.Bad && s3.Detail == "路径不存在", "设备页: 没找到 FCT.ini 时直说并带原因");
+        var s4 = DeviceStatusPanel.Summarize(new FctIniData { Found = true });
+        Check(s4.Headline.Contains("没有登记设备") && !s4.Bad, "设备页: ini 里没有设备时如实说明");
+        var sorted = DeviceStatusPanel.SortForPage(devs).Select(d => d.Name).ToList();
+        Check(sorted.SequenceEqual(new[] { "Arb", "DMM", "Temp", "Osc" }),
+            $"设备页: 掉线 COM 在前（按名）→ 在线 COM → USB（实得 {string.Join(",", sorted)}）");
+
+        // ── FAIL 页时间列 ──
+        var today = new DateTime(2026, 11, 26);
+        Check(FailListPanel.ShortTime("2026-11-26 12:47:00", today) == "12:47:00", "FAIL 页: 当天只显示时分秒");
+        Check(FailListPanel.ShortTime("2026-11-20 08:07:00", today) == "11-20 08:07:00", "FAIL 页: 当年其它天省略年份");
+        Check(FailListPanel.ShortTime("2025-12-31 23:59:59", today) == "2025-12-31 23:59:59", "FAIL 页: 跨年保留完整日期");
+        Check(FailListPanel.ShortTime("", today) == "" && FailListPanel.ShortTime("20261126", today) == "20261126",
+            "FAIL 页: 空串 / 非标准格式原样返回");
+
+        // ── 工具条外观 ──
+        using (var strip = new ToolStrip())
+        {
+            strip.Items.Add(new ToolStripButton("打开"));
+            strip.Items.Add(new ToolStripLabel("未打开文件"));
+            Theme.StyleStrip(strip);
+            Check(strip.Renderer is Theme.FlatStripRenderer && strip.BackColor == Theme.Surface && strip.GripStyle == ToolStripGripStyle.Hidden,
+                "工具条: 扁平渲染、白底、无拖柄");
+            Check(strip.Items[0].ForeColor == Theme.TextMain && strip.Items[1].ForeColor == Theme.TextFaint,
+                "工具条: 按钮正文色、说明标签灰色");
+        }
+
+        // ── 设备卡两行式（设备页网格行高）──
+        using (var card = new DeviceCard { Bounds = new Rectangle(0, 0, 240, DeviceStatusPanel.CardRowHeight) })
+        {
+            card.Bind(new DeviceInfo { Name = "Power_HMP4040", Port = "COM10", Type = "com", Online = false });
+            Check(paintsOk(card), "设备卡: 两行式（72px 行高）离屏绘制无异常");
+        }
     }
 }

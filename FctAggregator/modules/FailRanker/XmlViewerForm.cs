@@ -5,20 +5,19 @@ using FctAggregator;
 
 namespace FctFailRanker;
 
+/// <summary>
+/// 测试报告窗口（v3.60.0 重构：左摘要 + 右明细）。
+/// 左栏固定：SN、结论（PASS / FAIL 大字）、机台 / 时间 / 总耗时、这台当日第几次（可打开上一次），
+/// 每个失败项一张卡——测量值、限值刻度条（落在哪、偏了多少）、本月次数、较上一次。
+/// 右栏分页：全部测项（默认只看失败附近，可切全部）/ 章节耗时（条形 + 对照上次）/ 原始 XML。
+/// 数据加载（重复次数、同台上次对照、章节）沿用原实现。
+/// </summary>
 public class XmlViewerForm : AppForm
 {
     private const string IgnoredHint = "不计入不良";
     private static readonly string[] IgnoredFailSteps = { "Get Unit Information", "UUT Status Err" };
-
-    private static readonly Color CBg        = Theme.Surface;
-    private static readonly Color CCard      = Theme.Surface;
-    private static readonly Color CCardLine  = Theme.Border;
-    private static readonly Color CText      = Theme.ToolFixed;
-    private static readonly Color CTextDim   = Theme.ToolDim;
-    private static readonly Color CAccent    = Theme.ToolSummary;
-    private static readonly Color CGreen     = Theme.ToolFixed;
-    private static readonly Color CRed       = Theme.ToolSummary;
-    private static readonly Color CAmber     = Theme.ToolDim;
+    /// <summary>「只看失败附近」时每个失败项前后各保留几行。</summary>
+    public const int NearRows = 2;
 
     private readonly string _path;
     private readonly ReportData _data;
@@ -28,12 +27,17 @@ public class XmlViewerForm : AppForm
     private readonly Dictionary<string, string> _itemShift = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<XmlParser.ReportChapter> _priorChapters = new();
     private UnitRetest.Place _place = new();
-    private DataGridView _report = null!;
 
-    // 审计：这几处字体原先在 Paint / 逐行追加里 new 出来从不释放——每次重绘/每追加一行泄漏一个 HFONT。
-    // Paint 路径用静态缓存；富文本路径按需 new 后立即 Dispose（RichTextBox 只复制字符格式，不持有 Font）。
-    private static readonly Font BadgeFont = new(Theme.Body.FontFamily, 12F, FontStyle.Bold);
-    private static readonly Font BigValueFont = new(Theme.Body.FontFamily, 20F, FontStyle.Bold);
+    private DataGridView _report = null!;
+    private Segmented _rowMode = null!;
+    private NavBar _tabs = null!;
+    private Panel[] _tabPages = null!;
+    private TextBox? _raw;
+    private Control _tabActions = null!;
+
+    public bool IsPass => _data.PanelStatus.Equals("Passed", StringComparison.OrdinalIgnoreCase);
+    public int FailCount => _data.FailCount;
+    public int ReportRowCount => _report.Rows.Count;
 
     public XmlViewerForm(string path, Database? db = null)
     {
@@ -43,16 +47,18 @@ public class XmlViewerForm : AppForm
         LoadRepeatContext();
         LoadUnitContext();
 
-        Text = "测试报告 - " + Path.GetFileName(path);
+        Text = "测试报告 — " + Path.GetFileName(path);
         // 同 MainForm：工作区是设备像素，AutoScale 会再乘一次缩放系数，必须先折算回逻辑像素
         var uiScale = UiScreenFit.AutoScaleFactor(this);
         var wa = UiScreenFit.LogicalWorkArea(
             (Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 800)).Size, uiScale);
-        ClientSize = new Size(Math.Min(1080, Math.Max(860, wa.Width - 80)), Math.Min(860, Math.Max(640, wa.Height - 80)));
-        MinimumSize = new Size(Math.Min(820, wa.Width), Math.Min(560, wa.Height));
+        ClientSize = new Size(Math.Min(1280, Math.Max(900, wa.Width - 80)), Math.Min(820, Math.Max(620, wa.Height - 80)));
+        MinimumSize = new Size(Math.Min(900, wa.Width), Math.Min(560, wa.Height));
         StartPosition = FormStartPosition.CenterParent;
         Font = Theme.Body;
-        BackColor = CBg;
+        BackColor = Theme.Bg;
+        KeyPreview = true;
+        KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) Close(); };
         try
         {
             var ico = Path.Combine(AppContext.BaseDirectory, "app_icon.ico");
@@ -60,63 +66,13 @@ public class XmlViewerForm : AppForm
         }
         catch { }
 
-        BuildHeader();
-        BuildBody();
-        BuildFooter();
-
-        Controls.SetChildIndex(_body, 0);
+        var right = BuildDetail();
+        var left = BuildSummary();
+        Controls.Add(right);
+        Controls.Add(left);
     }
 
-    private void BuildHeader()
-    {
-        bool pass = _data.PanelStatus.Equals("Passed", StringComparison.OrdinalIgnoreCase);
-        var header = new Panel { Dock = DockStyle.Top, Height = 88, BackColor = Color.White };
-        header.Paint += (_, e) =>
-        {
-            using var pen = new Pen(pass ? CGreen : CRed, 3);
-            e.Graphics.DrawLine(pen, 0, header.Height - 2, header.Width, header.Height - 2);
-        };
-
-        string badgeText = pass ? "PASS" : (_data.PanelStatus == "" ? "UNKNOWN" : _data.PanelStatus.ToUpperInvariant());
-        Color badgeColor = pass ? CGreen : CRed;
-        var statusHost = new Panel
-        {
-            Dock = DockStyle.Right, Width = 148, BackColor = Color.White,
-            Padding = new Padding(8, 22, 24, 22),
-        };
-        var status = new Label
-        {
-            Text = badgeText, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
-            Font = BadgeFont, ForeColor = badgeColor,
-            BackColor = pass ? Color.FromArgb(232, 245, 233) : Color.FromArgb(255, 235, 238),
-        };
-        statusHost.Controls.Add(status);
-
-        var textHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(24, 12, 8, 8) };
-        var lblKicker = new Label
-        {
-            Text = "FCT 测试报告", Dock = DockStyle.Top, Height = 22,
-            Font = Theme.Body, ForeColor = CTextDim, TextAlign = ContentAlignment.BottomLeft,
-        };
-        var lblSn = new Label
-        {
-            Text = string.IsNullOrEmpty(_data.Sn) ? Path.GetFileName(_path) : _data.Sn,
-            Dock = DockStyle.Fill, AutoEllipsis = true,
-            Font = Theme.CachedFont(Theme.Body.FontFamily.Name, 16F, FontStyle.Bold),
-            ForeColor = CText, TextAlign = ContentAlignment.MiddleLeft, Cursor = Cursors.IBeam,
-        };
-        var snMenu = new ContextMenuStrip();
-        snMenu.Items.Add("复制 SN", null, (_, _) => TrySetClipboard(_data.Sn));
-        snMenu.Items.Add("复制文件名", null, (_, _) => TrySetClipboard(Path.GetFileName(_path)));
-        snMenu.Items.Add("复制完整路径", null, (_, _) => TrySetClipboard(_path));
-        lblSn.ContextMenuStrip = snMenu;
-        textHost.Controls.Add(lblSn);
-        textHost.Controls.Add(lblKicker);
-
-        header.Controls.Add(textHost);
-        header.Controls.Add(statusHost);
-        Controls.Add(header);
-    }
+    // ───────────────────────── 数据（沿用原实现） ─────────────────────────
 
     private void LoadRepeatContext()
     {
@@ -166,265 +122,124 @@ public class XmlViewerForm : AppForm
         catch (Exception ex) { Logger.Warning($"[报告] 同台上次对照加载失败: {ex.Message}"); }
     }
 
-    private Panel _body = null!;
+    // ───────────────────────── 左栏：摘要 + 失败项卡 ─────────────────────────
 
-    private void BuildBody()
+    private Control BuildSummary()
     {
-        var body = new Panel { Dock = DockStyle.Fill, BackColor = CBg, Padding = new Padding(24, 18, 24, 8) };
-        _body = body;
+        var host = new Panel { Dock = DockStyle.Left, Width = 380, BackColor = Theme.Surface };
+        host.Paint += (_, e) => { using var p = new Pen(Theme.Border); e.Graphics.DrawLine(p, host.Width - 1, 0, host.Width - 1, host.Height); };
 
-        var kpi = new Panel { Dock = DockStyle.Top, Height = 84, BackColor = CBg };
-        int totalTests = _data.Tests.Count;
-        int failed = _data.FailCount;
+        var top = new Panel { Dock = DockStyle.Top, Height = 250, BackColor = Theme.Surface, Padding = new Padding(26, 20, 22, 12) };
+        top.Paint += (_, e) => { using var p = new Pen(Theme.Border); e.Graphics.DrawLine(p, 0, top.Height - 1, top.Width, top.Height - 1); };
+        var sn = new Label
+        {
+            Dock = DockStyle.Top, Height = 26, AutoSize = false, AutoEllipsis = true, Font = Theme.CachedFont(Theme.NumberFamily, 11.5F),
+            ForeColor = Theme.TextMain, BackColor = Theme.Surface, Cursor = Cursors.IBeam, AccessibleName = "SN",
+            Text = string.IsNullOrEmpty(_data.Sn) ? Path.GetFileName(_path) : _data.Sn,
+        };
+        var snMenu = new ContextMenuStrip();
+        snMenu.Items.Add("复制 SN", null, (_, _) => TrySetClipboard(_data.Sn));
+        snMenu.Items.Add("复制文件名", null, (_, _) => TrySetClipboard(Path.GetFileName(_path)));
+        snMenu.Items.Add("复制完整路径", null, (_, _) => TrySetClipboard(_path));
+        sn.ContextMenuStrip = snMenu;
+        string verdict = IsPass ? "PASS" : (_data.PanelStatus == "" ? "UNKNOWN" : _data.PanelStatus.Equals("Failed", StringComparison.OrdinalIgnoreCase) ? "FAIL" : _data.PanelStatus.ToUpperInvariant());
+        var verdictLabel = new Label
+        {
+            Dock = DockStyle.Top, Height = 58, AutoSize = false, Font = Theme.Verdict, Text = verdict,
+            ForeColor = IsPass ? Theme.Success : Theme.Danger, BackColor = Theme.Surface, TextAlign = ContentAlignment.MiddleLeft,
+            AccessibleName = "结论 " + verdict,
+        };
+
+        var kv = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 2, BackColor = Theme.Surface, Margin = new Padding(0), Padding = new Padding(0, 6, 0, 0),
+        };
+        kv.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 56));
+        kv.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        void Row(string k, Control v)
+        {
+            int r = kv.RowCount++;
+            kv.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+            kv.Controls.Add(new Label { Text = k, Font = Theme.Small, ForeColor = Theme.TextFaint, BackColor = Theme.Surface, AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, r);
+            v.Dock = DockStyle.Fill;
+            kv.Controls.Add(v, 1, r);
+        }
+        Label Val(string s) => new() { Text = string.IsNullOrEmpty(s) ? "—" : s, Font = Theme.Body, ForeColor = Theme.TextMain, BackColor = Theme.Surface, AutoSize = false, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+        Row("机台", Val(_data.Tester));
+        Row("时间", Val((_data.Timestamp ?? "").Replace('T', ' ').Split('.')[0]));
+        Row("总耗时", Val(_data.TotalSeconds is double tot ? $"{tot:0.0} 秒" : ""));
+        Row("这台", BuildPlaceRow());
+        // 末尾补一行吸收剩余高度：否则最后一行被拉高，标签垂直居中、值贴顶，两者错位
+        kv.RowCount++;
+        kv.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        top.Controls.Add(kv);
+        top.Controls.Add(verdictLabel);
+        top.Controls.Add(sn);
+
         int ignored = _data.Tests.Count(t => t.Status.Equals("Failed", StringComparison.OrdinalIgnoreCase) && IsIgnored(t.Name));
         int passed = _data.Tests.Count(t => t.Status.Equals("Passed", StringComparison.OrdinalIgnoreCase));
-        var cards = new (string label, string value, Color color)[]
+        var countLine = new Label
         {
-            ("测试项总数", totalTests.ToString(), CAccent),
-            ("失败(计入不良)", failed.ToString(), failed > 0 ? CRed : CGreen),
-            ("排除项", ignored.ToString(), CAmber),
-            ("通过项", passed.ToString(), CGreen),
+            Dock = DockStyle.Top, Height = 40, Font = Theme.Small, ForeColor = Theme.TextFaint, BackColor = Theme.Surface,
+            Padding = new Padding(26, 14, 0, 0), AutoSize = false,
+            Text = (_data.FailCount > 0 ? $"{_data.FailCount} 个失败项" : "没有计入不良的失败项") +
+                   $"      共 {_data.Tests.Count} 项，通过 {passed}" + (ignored > 0 ? $"，排除 {ignored}（{IgnoredHint}）" : ""),
         };
-        kpi.Controls.Add(BuildKpiRow(cards));
-        body.Controls.Add(kpi);
 
-        var timing = BuildTiming();
-
-        var lvHost = new Panel { Dock = DockStyle.Fill, BackColor = CBg, Padding = new Padding(0, 10, 0, 0) };
-        var lblTable = new Label
+        var cards = new FlowLayoutPanel
         {
-            Text = "测试项明细", Dock = DockStyle.Top, Height = 30,
-            Font = Theme.SectionTitle,
-            ForeColor = CText, Padding = new Padding(2, 4, 0, 0),
+            Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true,
+            BackColor = Theme.Surface, Padding = new Padding(18, 0, 6, 12),
         };
-        var lblHint = new Label
+        var fails = _data.Tests.Where(t => t.Status.Equals("Failed", StringComparison.OrdinalIgnoreCase) && !IsIgnored(t.Name)).ToList();
+        foreach (var t in fails)
         {
-            Text = "选中单元格后 Ctrl+C 复制", Dock = DockStyle.Top, Height = 18,
-            Font = Theme.Small,
-            ForeColor = CTextDim, Padding = new Padding(3, 0, 0, 2),
-        };
-        _report = BuildReport();
-        lvHost.Controls.Add(_report);
-        lvHost.Controls.Add(lblHint);
-        lvHost.Controls.Add(lblTable);
-        lvHost.Controls.SetChildIndex(lblTable, 2);
-        lvHost.Controls.SetChildIndex(lblHint, 1);
-        lvHost.Controls.SetChildIndex(_report, 0);
-        body.Controls.Add(lvHost);
-
-        var infoHost = new Panel { Dock = DockStyle.Top, Height = 168, BackColor = CBg, Padding = new Padding(0, 10, 0, 6) };
-        infoHost.Controls.Add(BuildInfoGrid());
-        body.Controls.Add(infoHost);
-        var priorHost = BuildPriorStrip();
-        body.Controls.Add(priorHost);
-        body.Controls.Add(timing);
-
-        body.Controls.SetChildIndex(kpi, 4);
-        body.Controls.SetChildIndex(infoHost, 3);
-        body.Controls.SetChildIndex(priorHost, 2);
-        body.Controls.SetChildIndex(timing, 1);
-        body.Controls.SetChildIndex(lvHost, 0);
-
-        Controls.Add(body);
-    }
-
-    private Panel BuildKpiRow((string label, string value, Color color)[] cards)
-    {
-        var host = new Panel { Dock = DockStyle.Fill, BackColor = CBg };
-        var tl = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, ColumnCount = cards.Length, RowCount = 1, BackColor = CBg,
-        };
-        for (int i = 0; i < cards.Length; i++)
-            tl.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / cards.Length));
-
-        for (int i = 0; i < cards.Length; i++)
-        {
-            var (label, value, color) = cards[i];
-            var card = new Panel { Dock = DockStyle.Fill, Margin = new Padding(i == 0 ? 0 : 6, 0, i == cards.Length - 1 ? 0 : 6, 0), BackColor = CCard };
-            card.Paint += (s, e) =>
-            {
-                var p = (Panel)s!;
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                var r = new Rectangle(0, 0, p.Width - 1, p.Height - 1);
-                using var path = RoundRect(r, 8);
-                using var pen = new Pen(CCardLine, 1);
-                e.Graphics.DrawPath(pen, path);
-                using var bar = new SolidBrush(color);
-                e.Graphics.FillRectangle(bar, 0, 10, 4, p.Height - 20);
-                TextRenderer.DrawText(e.Graphics, value, BigValueFont,
-                    new Rectangle(18, 10, p.Width - 24, 40), color, TextFormatFlags.Left);
-                TextRenderer.DrawText(e.Graphics, label, Theme.Body,
-                    new Rectangle(18, 52, p.Width - 24, 22), CTextDim, TextFormatFlags.Left);
-            };
-            tl.Controls.Add(card, i, 0);
+            var card = new FailItemCard(t.Name, t.Value, t.Lolim, t.Hilim, t.Unit,
+                RepeatFailMonth.Lookup(_monthCounts, t.Name), _itemShift.GetValueOrDefault(t.Name) ?? "")
+            { Width = host.Width - 46, Margin = new Padding(0, 0, 0, 10) };
+            var name = t.Name;
+            card.Click += (_, _) => SelectTest(name);
+            if (_recent.TryGetValue(t.Name, out var recent) && recent.Count > 0)
+                new ToolTip { AutoPopDelay = 15000 }.SetToolTip(card, "本月最近：\n" + string.Join("\n", recent.Select(r => $"{r.Ts}   {r.Sn}   {r.ValueDisplay}")));
+            cards.Controls.Add(card);
         }
-        host.Controls.Add(tl);
+        if (fails.Count == 0)
+            cards.Controls.Add(new Label
+            {
+                Text = IsPass ? "所有测项通过。" : "整体状态不是 PASS，但没有找到计入不良的失败测项，请看右侧全部测项。",
+                Font = Theme.Body, ForeColor = Theme.TextFaint, BackColor = Theme.Surface, AutoSize = false,
+                Width = host.Width - 60, Height = 60, Margin = new Padding(8, 4, 0, 0),
+            });
+        cards.Resize += (_, _) => { foreach (Control c in cards.Controls) c.Width = Math.Max(200, cards.ClientSize.Width - 24); };
+
+        host.Controls.Add(cards);
+        host.Controls.Add(countLine);
+        host.Controls.Add(top);
         return host;
     }
 
-    private Panel BuildInfoGrid()
+    private Control BuildPlaceRow()
     {
-        var info = new (string k, string v)[]
-        {
-            ("机台 TESTER", _data.Tester),
-            ("操作模式", _data.User),
-            ("测试时间", _data.Timestamp),
-            ("整体状态", _data.PanelStatus),
-            ("SN", _data.Sn),
-            ("文件名", Path.GetFileName(_path)),
-        };
-        var card = new Panel { Dock = DockStyle.Fill, BackColor = CCard };
-        var infoMenu = new ContextMenuStrip();
-        infoMenu.Items.Add("复制全部信息", null, (_, _) =>
-        {
-            var sb = new System.Text.StringBuilder();
-            foreach (var (k, v) in info) sb.AppendLine($"{k}\t{v}");
-            TrySetClipboard(sb.ToString());
-        });
-        card.ContextMenuStrip = infoMenu;
-        card.Paint += (s, e) =>
-        {
-            var p = (Panel)s!;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var path = RoundRect(new Rectangle(0, 0, p.Width - 1, p.Height - 1), 8);
-            using var pen = new Pen(CCardLine, 1);
-            e.Graphics.DrawPath(pen, path);
-
-            int cols = 3;
-            int padx = 18, pady = 10;
-            int cw = Math.Max(40, (p.Width - padx * 2) / cols);
-            int rowH = 46;
-            var fk = Theme.Small;
-            var fv = Theme.BodyBold;
-            for (int i = 0; i < info.Length - 1; i++)
-            {
-                int c = i % cols, r = i / cols;
-                int x = padx + c * cw, yy = pady + r * rowH;
-                TextRenderer.DrawText(e.Graphics, info[i].k, fk,
-                    new Rectangle(x, yy, cw - 12, 16), CTextDim, TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
-                var val = string.IsNullOrEmpty(info[i].v) ? "—" : info[i].v;
-                bool failed = info[i].k == "整体状态" && val.Equals("Failed", StringComparison.OrdinalIgnoreCase);
-                TextRenderer.DrawText(e.Graphics, val, fv,
-                    new Rectangle(x, yy + 18, cw - 12, 22), failed ? CRed : CText,
-                    TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
-            }
-            int fileY = pady + 2 * rowH;
-            TextRenderer.DrawText(e.Graphics, info[^1].k, fk,
-                new Rectangle(padx, fileY, p.Width - padx * 2, 16), CTextDim, TextFormatFlags.Left);
-            var fileName = string.IsNullOrEmpty(info[^1].v) ? "—" : info[^1].v;
-            TextRenderer.DrawText(e.Graphics, fileName, fv,
-                new Rectangle(padx, fileY + 18, p.Width - padx * 2, 22), CText,
-                TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-        };
-        return card;
-    }
-
-    private Panel BuildTiming()
-    {
-        var host = new Panel { Dock = DockStyle.Top, BackColor = CBg, Padding = new Padding(0, 8, 0, 0) };
-        string title = _data.TotalSeconds is double total
-            ? $"章节耗时    共 {total:0.0} 秒"
-            : "章节耗时";
-        var lbl = new Label
-        {
-            Text = title, Dock = DockStyle.Top, Height = 30,
-            Font = Theme.SectionTitle, ForeColor = CText, Padding = new Padding(2, 4, 0, 0),
-        };
-        if (_data.Chapters.Count == 0)
-        {
-            var empty = new Label
-            {
-                Text = "这份报告没有章节耗时", Dock = DockStyle.Top, Height = 22,
-                Font = Theme.Body, ForeColor = CTextDim, Padding = new Padding(2, 0, 0, 0),
-            };
-            host.Height = 62;
-            host.Controls.Add(empty);
-            host.Controls.Add(lbl);
-            return host;
-        }
-
-        var grid = new DataGridView
-        {
-            Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false,
-            AllowUserToResizeRows = false, RowHeadersVisible = false,
-            SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-            MultiSelect = false, BorderStyle = BorderStyle.None,
-            BackgroundColor = Color.White, GridColor = CCardLine,
-            EnableHeadersVisualStyles = false, Font = Theme.Body,
-            ColumnHeadersHeight = 34, RowTemplate = { Height = 32 },
-            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-            ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableWithoutHeaderText,
-            ScrollBars = ScrollBars.Vertical,
-        };
-        grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(245, 245, 245);
-        grid.ColumnHeadersDefaultCellStyle.ForeColor = CText;
-        grid.ColumnHeadersDefaultCellStyle.Font = Theme.BodyBold;
-        void Col(string name, string header, float weight, int min, DataGridViewContentAlignment align)
-        {
-            var c = new DataGridViewTextBoxColumn
-            {
-                Name = name, HeaderText = header, FillWeight = weight, MinimumWidth = min,
-                SortMode = DataGridViewColumnSortMode.NotSortable,
-            };
-            c.DefaultCellStyle.Alignment = align;
-            c.HeaderCell.Style.Alignment = align;
-            grid.Columns.Add(c);
-        }
-        Col("name", "章节", 46, 160, DataGridViewContentAlignment.MiddleLeft);
-        Col("sec", "耗时", 16, 72, DataGridViewContentAlignment.MiddleRight);
-        Col("share", "占比", 12, 60, DataGridViewContentAlignment.MiddleRight);
-        Col("prev", "上次", 16, 72, DataGridViewContentAlignment.MiddleRight);
-        Col("delta", "差值", 16, 72, DataGridViewContentAlignment.MiddleRight);
-        foreach (var c in _data.Chapters)
-        {
-            var share = XmlParser.ChapterShare(c.Seconds, _data.TotalSeconds);
-            var priorSec = UnitRetest.PriorChapterSeconds(_priorChapters, c.Name);
-            grid.Rows.Add(
-                c.Name,
-                $"{c.Seconds:0.0} 秒",
-                share is double p ? $"{p:0.0}%" : "—",
-                priorSec is double ps ? $"{ps:0.0} 秒" : "—",
-                priorSec is double pd ? UnitRetest.FormatDelta(c.Seconds, pd) : "—");
-        }
-        int visible = Math.Min(_data.Chapters.Count, 6);
-        host.Height = 8 + 30 + 34 + visible * 32 + 2;
-        host.Controls.Add(grid);
-        host.Controls.Add(lbl);
-        return host;
-    }
-
-    private Panel BuildPriorStrip()
-    {
-        var host = new Panel { Dock = DockStyle.Top, Height = 32, BackColor = CBg, Padding = new Padding(2, 4, 0, 0) };
         string text;
-        if (string.IsNullOrWhiteSpace(_data.Sn))
-            text = "没有序列号，不能对照上次";
-        else if (_db == null)
-            text = "未连接记录库，不能对照上次";
-        else if (!_place.Found)
-            text = "库里没有这台的测试记录";
-        else if (_place.Previous == null)
-            text = UnitRetest.FormatOrdinal(_place) + "，没有更早的测试";
-        else
-        {
-            var day = UnitRetest.DayKey(_place.Current?.Timestamp, _place.Current?.TestDate);
-            text = UnitRetest.FormatOrdinal(_place) + "    " + UnitRetest.FormatPrevious(_place.Previous, day);
-        }
-        var lbl = new Label
-        {
-            Text = text, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-            Font = Theme.Body, ForeColor = CText, AutoEllipsis = true,
-        };
-        host.Controls.Add(lbl);
+        if (string.IsNullOrWhiteSpace(_data.Sn)) text = "没有序列号，不能对照上次";
+        else if (_db == null) text = "未连接记录库";
+        else if (!_place.Found) text = "库里没有这台的记录";
+        else if (_place.Previous == null) text = UnitRetest.FormatOrdinal(_place) + "，没有更早的测试";
+        else text = UnitRetest.FormatOrdinal(_place);
+
+        var row = new Panel { BackColor = Theme.Surface, Margin = new Padding(0) };
+        var lbl = new Label { Text = text, Font = Theme.Body, ForeColor = Theme.TextMain, BackColor = Theme.Surface, AutoSize = true, Location = new Point(0, 2) };
+        row.Controls.Add(lbl);
         var prevPath = _place.Previous?.XmlPath;
         if (!string.IsNullOrEmpty(prevPath) && File.Exists(prevPath))
         {
+            var day = UnitRetest.DayKey(_place.Current?.Timestamp, _place.Current?.TestDate);
             var link = new LinkLabel
             {
-                Text = "打开上次报告", Dock = DockStyle.Right, Width = 110, TextAlign = ContentAlignment.MiddleRight,
-                Font = Theme.Body, LinkColor = CAccent, ActiveLinkColor = CAccent, VisitedLinkColor = CAccent,
+                Text = "打开上一次 ›", AutoSize = true, Font = Theme.Body, BackColor = Theme.Surface,
+                LinkColor = Theme.Primary, ActiveLinkColor = Theme.Primary, VisitedLinkColor = Theme.Primary, LinkBehavior = LinkBehavior.HoverUnderline,
             };
+            new ToolTip().SetToolTip(link, UnitRetest.FormatPrevious(_place.Previous!, day));
             link.LinkClicked += (_, _) =>
             {
                 try
@@ -434,9 +249,117 @@ public class XmlViewerForm : AppForm
                 }
                 catch (Exception ex) { MessageBox.Show("打开失败: " + ex.Message); }
             };
-            host.Controls.Add(link);
+            row.Controls.Add(link);
+            row.Layout += (_, _) => link.Location = new Point(lbl.Right + 10, 2);
         }
+        return row;
+    }
+
+    // ───────────────────────── 右栏：分页明细 ─────────────────────────
+
+    private Control BuildDetail()
+    {
+        var host = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
+
+        var bar = new Panel { Dock = DockStyle.Top, Height = Theme.TopBarHeight, BackColor = Theme.Surface, Padding = new Padding(8, 0, 16, 0) };
+        bar.Paint += (_, e) => { using var p = new Pen(Theme.Border); e.Graphics.DrawLine(p, 0, bar.Height - 1, bar.Width, bar.Height - 1); };
+        _tabs = new NavBar(new[] { "全部测项", "章节耗时", "原始 XML" }) { Dock = DockStyle.Fill };
+        _tabs.PageRequested += ShowTab;
+
+        var actions = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Right, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false,
+            BackColor = Theme.Surface, Padding = new Padding(0, 11, 0, 0),
+        };
+        _rowMode = new Segmented(new[] { "只看失败附近", "全部" }) { Height = 30, Font = Theme.Body, Margin = new Padding(0, 0, 8, 0) };
+        _rowMode.Width = _rowMode.PreferredWidth();
+        _rowMode.Selected = _data.FailCount > 0 ? 0 : 1;
+        _rowMode.SelectedChanged += _ => FillReport();
+        var btnCopy = Theme.MakeButton("复制全部", 88);
+        btnCopy.Margin = new Padding(0, 0, 8, 0);
+        btnCopy.Click += (_, _) => CopyAll();
+        var btnExt = Theme.MakeButton("用默认程序打开", 126);
+        btnExt.Margin = new Padding(0);
+        btnExt.Click += (_, _) => OpenExternal();
+        actions.Controls.Add(_rowMode);
+        actions.Controls.Add(btnCopy);
+        actions.Controls.Add(btnExt);
+        _tabActions = _rowMode;
+        bar.Controls.Add(_tabs);
+        bar.Controls.Add(actions);
+
+        // 页 0：全部测项
+        _report = BuildReport();
+        var p0 = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(16) };
+        var card0 = new SectionPanel("", 8) { Dock = DockStyle.Fill };
+        card0.Content.Padding = new Padding(8, 0, 8, 4);
+        card0.Content.Controls.Add(_report);
+        p0.Controls.Add(card0);
+
+        // 页 1：章节耗时
+        var p1 = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(16), Visible = false };
+        var card1 = new SectionPanel(_data.TotalSeconds is double t ? $"章节耗时    共 {t:0.0} 秒" : "章节耗时", 44) { Dock = DockStyle.Fill };
+        card1.Content.Padding = new Padding(8, 0, 8, 4);
+        card1.Content.Controls.Add(BuildChapters());
+        p1.Controls.Add(card1);
+
+        // 页 2：原始 XML（切到时才读文件）
+        var p2 = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(16), Visible = false };
+
+        _tabPages = new[] { p0, p1, p2 };
+        host.Controls.Add(p2);
+        host.Controls.Add(p1);
+        host.Controls.Add(p0);
+        host.Controls.Add(bar);
+        FillReport();
         return host;
+    }
+
+    private void ShowTab(int i)
+    {
+        _tabs.Selected = i;
+        for (int k = 0; k < _tabPages.Length; k++) _tabPages[k].Visible = k == i;
+        _tabActions.Visible = i == 0;
+        if (i == 2 && _raw == null)
+        {
+            _raw = new TextBox
+            {
+                Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false,
+                Font = Theme.CachedFont(Theme.Mono.FontFamily.Name, 9.5F), BackColor = Theme.Surface, ForeColor = Theme.TextMain,
+                BorderStyle = BorderStyle.None,
+            };
+            try { _raw.Text = File.ReadAllText(_path); }
+            catch (Exception ex) { _raw.Text = "读取失败: " + ex.Message; }
+            var card = new SectionPanel("", 8) { Dock = DockStyle.Fill };
+            card.Content.Padding = new Padding(16, 4, 4, 4);
+            card.Content.Controls.Add(_raw);
+            _tabPages[2].Controls.Add(card);
+        }
+    }
+
+    /// <summary>选中某个测项（左侧失败卡点击）：切回测项页并滚到那一行。</summary>
+    private void SelectTest(string name)
+    {
+        ShowTab(0);
+        foreach (DataGridViewRow r in _report.Rows)
+            if (r.Tag is TestItem t && t.Name == name)
+            {
+                _report.ClearSelection();
+                r.Selected = true;
+                _report.CurrentCell = r.Cells[1];
+                _report.FirstDisplayedScrollingRowIndex = Math.Max(0, r.Index - 2);
+                break;
+            }
+    }
+
+    /// <summary>「只看失败附近」要保留的行号：每个失败项前后各 <see cref="NearRows"/> 行。</summary>
+    public static bool[] NearMask(IReadOnlyList<bool> isFail, int around = NearRows)
+    {
+        var keep = new bool[isFail.Count];
+        for (int i = 0; i < isFail.Count; i++)
+            if (isFail[i])
+                for (int k = Math.Max(0, i - around); k <= Math.Min(isFail.Count - 1, i + around); k++) keep[k] = true;
+        return keep;
     }
 
     private DataGridView BuildReport()
@@ -445,23 +368,11 @@ public class XmlViewerForm : AppForm
         {
             Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false,
             AllowUserToResizeRows = false, RowHeadersVisible = false,
-            SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-            MultiSelect = false, BorderStyle = BorderStyle.None,
-            BackgroundColor = Color.White, GridColor = CCardLine,
-            EnableHeadersVisualStyles = false, Font = Theme.Body,
-            ColumnHeadersHeight = 34, RowTemplate = { Height = 32 },
+            SelectionMode = DataGridViewSelectionMode.FullRowSelect, MultiSelect = false, Font = Theme.Body,
             AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-            ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableWithoutHeaderText,
-            ShowCellToolTips = true,
+            ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableWithoutHeaderText, ShowCellToolTips = true,
+            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
         };
-        grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(245, 245, 245);
-        grid.ColumnHeadersDefaultCellStyle.ForeColor = CText;
-        grid.ColumnHeadersDefaultCellStyle.Font = Theme.BodyBold;
-        grid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
-        grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(32, 32, 32);
-        grid.DefaultCellStyle.SelectionForeColor = Color.White;
-        grid.DefaultCellStyle.Padding = new Padding(4, 0, 4, 0);
-
         void Col(string name, string header, float weight, int min, DataGridViewContentAlignment align)
         {
             var c = new DataGridViewTextBoxColumn
@@ -473,81 +384,155 @@ public class XmlViewerForm : AppForm
             c.HeaderCell.Style.Alignment = align;
             grid.Columns.Add(c);
         }
-        Col("idx", "#", 8, 36, DataGridViewContentAlignment.MiddleCenter);
-        Col("name", "测试项", 40, 200, DataGridViewContentAlignment.MiddleLeft);
-        Col("month", "本月", 12, 88, DataGridViewContentAlignment.MiddleCenter);
-        Col("value", "测量值", 14, 88, DataGridViewContentAlignment.MiddleRight);
-        Col("lo", "下限", 12, 72, DataGridViewContentAlignment.MiddleRight);
-        Col("hi", "上限", 12, 72, DataGridViewContentAlignment.MiddleRight);
-        Col("unit", "单位", 8, 52, DataGridViewContentAlignment.MiddleCenter);
-        Col("status", "状态", 12, 72, DataGridViewContentAlignment.MiddleCenter);
-        Col("shift", "较上次", 18, 120, DataGridViewContentAlignment.MiddleLeft);
-
-        int idx = 1;
-        foreach (var t in _data.Tests)
-        {
-            bool isFail = t.Status.Equals("Failed", StringComparison.OrdinalIgnoreCase);
-            bool ignored = isFail && IsIgnored(t.Name);
-            string status = isFail ? (ignored ? "排除" : "FAILED")
-                                   : (string.IsNullOrEmpty(t.Status) ? "—" : t.Status.ToUpperInvariant());
-            int monthN = isFail ? RepeatFailMonth.Lookup(_monthCounts, t.Name) : 0;
-            string monthText = monthN > 0 ? $"本月 {monthN} 次" : "";
-            _itemShift.TryGetValue(t.Name, out var shift);
-            int rowIndex = grid.Rows.Add(
-                idx.ToString(),
-                string.IsNullOrEmpty(t.Name) ? "—" : t.Name,
-                monthText,
-                string.IsNullOrEmpty(t.Value) ? "—" : t.Value,
-                string.IsNullOrEmpty(t.Lolim) ? "—" : t.Lolim,
-                string.IsNullOrEmpty(t.Hilim) ? "—" : t.Hilim,
-                string.IsNullOrEmpty(t.Unit) ? "—" : t.Unit,
-                ignored ? $"{status}·{IgnoredHint}" : status,
-                string.IsNullOrEmpty(shift) ? "" : shift);
-            var row = grid.Rows[rowIndex];
-            if (isFail && !ignored)
-            {
-                row.DefaultCellStyle.BackColor = Color.FromArgb(255, 241, 242);
-                row.DefaultCellStyle.ForeColor = CRed;
-                row.DefaultCellStyle.Font = Theme.BodyBold;
-            }
-            else if (ignored)
-            {
-                row.DefaultCellStyle.BackColor = Color.FromArgb(255, 248, 235);
-                row.DefaultCellStyle.ForeColor = CAmber;
-            }
-            else
-            {
-                row.DefaultCellStyle.BackColor = idx % 2 == 0 ? Color.FromArgb(250, 250, 250) : Color.White;
-                row.DefaultCellStyle.ForeColor = CText;
-            }
-            row.Cells["status"].ToolTipText = ignored ? IgnoredHint : status;
-            row.Cells["name"].ToolTipText = t.Name;
-            if (!string.IsNullOrEmpty(shift)) row.Cells["shift"].ToolTipText = shift;
-            if (monthN > 0 && _recent.TryGetValue(t.Name, out var recent) && recent.Count > 0)
-            {
-                row.Cells["month"].ToolTipText = string.Join("\n", recent.Select(r =>
-                    $"{r.Ts}   {r.Sn}   {r.ValueDisplay}"));
-            }
-            idx++;
-        }
+        Col("idx", "#", 6, 40, DataGridViewContentAlignment.MiddleRight);
+        Col("name", "测试项", 42, 220, DataGridViewContentAlignment.MiddleLeft);
+        Col("value", "测量值", 13, 88, DataGridViewContentAlignment.MiddleRight);
+        Col("lo", "下限", 10, 64, DataGridViewContentAlignment.MiddleRight);
+        Col("hi", "上限", 10, 64, DataGridViewContentAlignment.MiddleRight);
+        Col("unit", "单位", 6, 56, DataGridViewContentAlignment.MiddleLeft);
+        Col("status", "状态", 9, 64, DataGridViewContentAlignment.MiddleLeft);
+        Col("month", "本月", 9, 64, DataGridViewContentAlignment.MiddleLeft);
+        Col("shift", "较上次", 15, 100, DataGridViewContentAlignment.MiddleLeft);
+        Theme.Apply(grid, isPageRoot: false);
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("复制选中行", null, (_, _) =>
         {
             if (grid.CurrentRow == null) return;
-            var parts = grid.CurrentRow.Cells.Cast<DataGridViewCell>().Select(c => c.Value?.ToString() ?? "");
-            TrySetClipboard(string.Join("\t", parts));
+            TrySetClipboard(string.Join("\t", grid.CurrentRow.Cells.Cast<DataGridViewCell>().Select(c => c.Value?.ToString() ?? "")));
         });
-        menu.Items.Add("复制全部", null, (_, _) =>
-        {
-            var sb = new System.Text.StringBuilder();
-            sb.AppendLine("#\t测试项\t本月\t测量值\t下限\t上限\t单位\t状态");
-            foreach (DataGridViewRow row in grid.Rows)
-                sb.AppendLine(string.Join("\t", row.Cells.Cast<DataGridViewCell>().Select(c => c.Value?.ToString() ?? "")));
-            TrySetClipboard(sb.ToString());
-        });
+        menu.Items.Add("复制全部", null, (_, _) => CopyAll());
         grid.ContextMenuStrip = menu;
         return grid;
+    }
+
+    private void FillReport()
+    {
+        bool near = _rowMode.Selected == 0;
+        var isFail = _data.Tests.Select(t => t.Status.Equals("Failed", StringComparison.OrdinalIgnoreCase)).ToList();
+        var keep = near ? NearMask(isFail) : Enumerable.Repeat(true, isFail.Count).ToArray();
+
+        _report.SuspendLayout();
+        _report.Rows.Clear();
+        int skipped = 0;
+        void Fold()
+        {
+            if (skipped == 0) return;
+            int ri = _report.Rows.Add("…", $"中间 {skipped} 项通过，已折叠（切到「全部」查看）", "", "", "", "", "", "", "");
+            _report.Rows[ri].DefaultCellStyle.ForeColor = Theme.TextFaint;
+            skipped = 0;
+        }
+        for (int i = 0; i < _data.Tests.Count; i++)
+        {
+            if (!keep[i]) { skipped++; continue; }
+            Fold();
+            var t = _data.Tests[i];
+            bool fail = isFail[i];
+            bool ignored = fail && IsIgnored(t.Name);
+            string status = fail ? (ignored ? "排除" : "FAIL") : (string.IsNullOrEmpty(t.Status) ? "—" : t.Status.Equals("Passed", StringComparison.OrdinalIgnoreCase) ? "PASS" : t.Status.ToUpperInvariant());
+            int monthN = fail ? RepeatFailMonth.Lookup(_monthCounts, t.Name) : 0;
+            _itemShift.TryGetValue(t.Name, out var shift);
+            int ri = _report.Rows.Add(
+                (i + 1).ToString(),
+                string.IsNullOrEmpty(t.Name) ? "—" : t.Name,
+                string.IsNullOrEmpty(t.Value) ? "—" : t.Value,
+                string.IsNullOrEmpty(t.Lolim) ? "—" : t.Lolim,
+                string.IsNullOrEmpty(t.Hilim) ? "—" : t.Hilim,
+                string.IsNullOrEmpty(t.Unit) ? "" : t.Unit,
+                status,
+                monthN > 0 ? $"{monthN} 次" : "",
+                shift ?? "");
+            var row = _report.Rows[ri];
+            row.Tag = t;
+            if (fail && !ignored)
+            {
+                row.DefaultCellStyle.ForeColor = Theme.Danger;
+                row.DefaultCellStyle.SelectionForeColor = Theme.Danger;
+            }
+            else
+            {
+                row.Cells["idx"].Style.ForeColor = Theme.TextFaint;
+                row.Cells["lo"].Style.ForeColor = Theme.TextFaint;
+                row.Cells["hi"].Style.ForeColor = Theme.TextFaint;
+                row.Cells["unit"].Style.ForeColor = Theme.TextFaint;
+                row.Cells["status"].Style.ForeColor = ignored ? Theme.Warning : Theme.TextFaint;
+                row.Cells["shift"].Style.ForeColor = Theme.TextFaint;
+            }
+            row.Cells["status"].ToolTipText = ignored ? IgnoredHint : status;
+            row.Cells["name"].ToolTipText = t.Name;
+            if (monthN > 0 && _recent.TryGetValue(t.Name, out var recent) && recent.Count > 0)
+                row.Cells["month"].ToolTipText = string.Join("\n", recent.Select(r => $"{r.Ts}   {r.Sn}   {r.ValueDisplay}"));
+        }
+        Fold();
+        _report.ResumeLayout();
+    }
+
+    private Control BuildChapters()
+    {
+        if (_data.Chapters.Count == 0)
+            return new Label
+            {
+                Dock = DockStyle.Fill, Text = "这份报告没有章节耗时", TextAlign = ContentAlignment.MiddleCenter,
+                Font = Theme.Body, ForeColor = Theme.TextFaint, BackColor = Theme.Surface,
+            };
+        var grid = new DataGridView
+        {
+            Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, AllowUserToResizeRows = false,
+            RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, MultiSelect = false,
+            Font = Theme.Body, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
+        };
+        void Col(string name, string header, float weight, int min, DataGridViewContentAlignment align)
+        {
+            var c = new DataGridViewTextBoxColumn { Name = name, HeaderText = header, FillWeight = weight, MinimumWidth = min, SortMode = DataGridViewColumnSortMode.NotSortable };
+            c.DefaultCellStyle.Alignment = align;
+            c.HeaderCell.Style.Alignment = align;
+            grid.Columns.Add(c);
+        }
+        Col("name", "章节", 30, 160, DataGridViewContentAlignment.MiddleLeft);
+        Col("bar", "", 34, 120, DataGridViewContentAlignment.MiddleLeft);
+        Col("sec", "耗时", 10, 72, DataGridViewContentAlignment.MiddleRight);
+        Col("share", "占比", 9, 60, DataGridViewContentAlignment.MiddleRight);
+        Col("prev", "上次", 9, 72, DataGridViewContentAlignment.MiddleRight);
+        Col("delta", "差值", 9, 72, DataGridViewContentAlignment.MiddleRight);
+        var max = _data.Chapters.Max(c => c.Seconds);
+        foreach (var c in _data.Chapters.OrderByDescending(c => c.Seconds))
+        {
+            var share = XmlParser.ChapterShare(c.Seconds, _data.TotalSeconds);
+            var priorSec = UnitRetest.PriorChapterSeconds(_priorChapters, c.Name);
+            int ri = grid.Rows.Add(c.Name, "", $"{c.Seconds:0.0} 秒", share is double p ? $"{p:0.0}%" : "—",
+                priorSec is double ps ? $"{ps:0.0} 秒" : "—", priorSec is double pd ? UnitRetest.FormatDelta(c.Seconds, pd) : "—");
+            grid.Rows[ri].Tag = max > 0 ? c.Seconds / max : 0.0;
+            grid.Rows[ri].Cells["prev"].Style.ForeColor = Theme.TextFaint;
+        }
+        // 条形列：最长的一章黑色，其余中性灰
+        grid.CellPainting += (_, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != grid.Columns["bar"]!.Index || e.Graphics == null) return;
+            e.PaintBackground(e.CellBounds, true);
+            var frac = grid.Rows[e.RowIndex].Tag is double f ? f : 0;
+            var r = e.CellBounds;
+            int w = (int)((r.Width - 16) * frac);
+            using var b = new SolidBrush(e.RowIndex == 0 ? Theme.TextMain : Theme.ChartPass);
+            e.Graphics.FillRectangle(b, r.X + 8, r.Y + r.Height / 2 - 4, Math.Max(2, w), 8);
+            e.Handled = true;
+        };
+        Theme.Apply(grid, isPageRoot: false);
+        return grid;
+    }
+
+    private void CopyAll()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("#\t测试项\t测量值\t下限\t上限\t单位\t状态\t本月\t较上次");
+        for (int i = 0; i < _data.Tests.Count; i++)
+        {
+            var t = _data.Tests[i];
+            bool fail = t.Status.Equals("Failed", StringComparison.OrdinalIgnoreCase);
+            sb.AppendLine(string.Join("\t", i + 1, t.Name, t.Value, t.Lolim, t.Hilim, t.Unit, t.Status,
+                fail ? RepeatFailMonth.Lookup(_monthCounts, t.Name).ToString() : "", _itemShift.GetValueOrDefault(t.Name) ?? ""));
+        }
+        TrySetClipboard(sb.ToString());
     }
 
     private static void TrySetClipboard(string text)
@@ -557,92 +542,9 @@ public class XmlViewerForm : AppForm
         catch { try { Clipboard.SetDataObject(text, true); } catch { } }
     }
 
-    private void BuildFooter()
-    {
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = 52, BackColor = Color.White };
-        footer.Paint += (_, e) =>
-        {
-            using var pen = new Pen(CCardLine, 1);
-            e.Graphics.DrawLine(pen, 0, 0, footer.Width, 0);
-        };
-
-        Button MakeBtn(string text, Color accent, bool primary)
-        {
-            var b = new Button
-            {
-                Text = text, Height = 32, Width = 130, FlatStyle = FlatStyle.Flat,
-                ForeColor = primary ? Color.White : CText,
-                BackColor = primary ? accent : Color.White,
-                Font = Theme.Body, Cursor = Cursors.Hand,
-            };
-            b.FlatAppearance.BorderSize = primary ? 0 : 1;
-            b.FlatAppearance.BorderColor = CCardLine;
-            b.FlatAppearance.MouseOverBackColor = primary ? ControlPaint.Light(accent) : Color.FromArgb(239, 239, 239);
-            return b;
-        }
-
-        var btnRaw = MakeBtn("查看原始 XML", CAccent, false);
-        btnRaw.Left = 24; btnRaw.Top = 10;
-        btnRaw.Click += (_, _) => ShowRaw();
-
-        var btnExt = MakeBtn("用默认程序打开", CAccent, false);
-        btnExt.Left = 160; btnExt.Top = 10; btnExt.Width = 140;
-        btnExt.Click += (_, _) => OpenExternal();
-
-        var btnClose = MakeBtn("关闭", CAccent, true);
-        btnClose.Top = 10; btnClose.Width = 100;
-        btnClose.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
-        btnClose.Left = footer.Width - btnClose.Width - 24;
-        btnClose.Click += (_, _) => Close();
-        footer.Resize += (_, _) => btnClose.Left = footer.Width - btnClose.Width - 24;
-
-        footer.Controls.Add(btnRaw);
-        footer.Controls.Add(btnExt);
-        footer.Controls.Add(btnClose);
-        Controls.Add(footer);
-        CancelButton = btnClose;
-    }
-
-    private static GraphicsPath RoundRect(Rectangle r, int radius)
-    {
-        int d = radius * 2;
-        var p = new GraphicsPath();
-        p.AddArc(r.X, r.Y, d, d, 180, 90);
-        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        p.CloseFigure();
-        return p;
-    }
-
-    private void ShowRaw()
-    {
-        var f = new Form
-        {
-            Text = "原始 XML - " + Path.GetFileName(_path),
-            ClientSize = new Size(800, 620), StartPosition = FormStartPosition.CenterParent,
-            BackColor = CBg,
-        };
-        try { var ico = Path.Combine(AppContext.BaseDirectory, "app_icon.ico"); if (File.Exists(ico)) f.Icon = new Icon(ico); } catch { }
-        var tb = new TextBox
-        {
-            Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
-            ScrollBars = ScrollBars.Both, WordWrap = false,             Font = Theme.CachedFont(Theme.Mono.FontFamily.Name, 9.5F),
-            BackColor = Color.White, ForeColor = Color.FromArgb(20, 20, 20),
-            BorderStyle = BorderStyle.None,
-        };
-        try { tb.Text = File.ReadAllText(_path); }
-        catch (Exception ex) { tb.Text = "读取失败: " + ex.Message; }
-        f.Controls.Add(tb);
-        f.ShowDialog(this);
-    }
-
     private void OpenExternal()
     {
-        try
-        {
-            ShellOpen.Open(_path);
-        }
+        try { ShellOpen.Open(_path); }
         catch (Exception ex) { MessageBox.Show("打开失败: " + ex.Message); }
     }
 
@@ -661,6 +563,7 @@ public class XmlViewerForm : AppForm
         public List<XmlParser.ReportChapter> Chapters = new();
         public List<TestItem> Tests = new();
     }
+
     private class TestItem
     {
         public string Name = "", Value = "", Lolim = "", Hilim = "", Unit = "", Status = "";
@@ -689,5 +592,81 @@ public class XmlViewerForm : AppForm
                 d.FailCount++;
         }
         return d;
+    }
+}
+
+/// <summary>报告左栏的失败项卡：名称 + 本月次数 / 大号测量值 / 限值刻度条 / 偏了多少 + 较上次。</summary>
+public sealed class FailItemCard : Control
+{
+    private readonly string _name, _valueText, _unit, _shift;
+    private readonly double? _value, _lo, _hi;
+    private readonly int _month;
+    private readonly RangeGauge _gauge = new() { LabelValues = false };
+
+    public FailItemCard(string name, string value, string lo, string hi, string unit, int month, string shift)
+    {
+        _name = name; _valueText = value; _unit = unit ?? ""; _month = month; _shift = shift ?? "";
+        _value = UnitRetest.TryNum(value, out var v) ? v : null;
+        _lo = UnitRetest.TryNum(lo, out var l) ? l : null;
+        _hi = UnitRetest.TryNum(hi, out var h) ? h : null;
+        Height = 140;
+        DoubleBuffered = true;
+        Cursor = Cursors.Hand;
+        BackColor = Theme.Surface;
+        AccessibleName = $"失败项 {name}，测量值 {value}{_unit}，{Deviation}";
+        SetStyle(ControlStyles.ResizeRedraw | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        _gauge.SetData(_lo, _hi, _value is double x ? new[] { x } : Array.Empty<double>());
+        _gauge.Bounds = new Rectangle(14, 70, Width - 28, 40);
+        _gauge.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
+        _gauge.Click += (_, e) => OnClick(e);
+        Controls.Add(_gauge);
+    }
+
+    /// <summary>「低于下限 0.70」「高于上限 0.3」；值或限值不是数字时为空。</summary>
+    public string Deviation
+    {
+        get
+        {
+            if (_value is not double v) return "";
+            if (_lo is double l && v < l) return $"低于下限 {RangeGauge.Fmt(l - v)}";
+            if (_hi is double h && v > h) return $"高于上限 {RangeGauge.Fmt(v - h)}";
+            return "";
+        }
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        _gauge.Width = Math.Max(40, Width - 28);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        try
+        {
+            var g = e.Graphics;
+            Theme.DrawCard(g, ClientRectangle);
+            using (var bar = new SolidBrush(Theme.Danger)) g.FillRectangle(bar, 0, 0, 3, Height);
+            var monthText = _month > 0 ? $"本月 {_month} 次" : "";
+            int mw = monthText.Length > 0 ? TextRenderer.MeasureText(monthText, Theme.Small).Width : 0;
+            if (mw > 0)
+                TextRenderer.DrawText(g, monthText, Theme.Small, new Rectangle(Width - 14 - mw, 12, mw, 18),
+                    _month >= RepeatFailMonth.Threshold ? Theme.Danger : Theme.TextFaint, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, _name, Theme.Body, new Rectangle(16, 12, Width - 32 - mw - 8, 18), Theme.TextMain,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            var vFont = Theme.CachedFont(Theme.NumberSemiLightFamily, 20F);
+            var vText = string.IsNullOrEmpty(_valueText) ? "—" : _valueText;
+            TextRenderer.DrawText(g, vText, vFont, new Point(14, 34), Theme.Danger, TextFormatFlags.NoPadding);
+            if (_unit.Length > 0)
+            {
+                var vw = TextRenderer.MeasureText(vText, vFont, Size.Empty, TextFormatFlags.NoPadding).Width;
+                TextRenderer.DrawText(g, _unit, Theme.Small, new Point(14 + vw + 4, 46), Theme.TextFaint, TextFormatFlags.NoPadding);
+            }
+            TextRenderer.DrawText(g, Deviation, Theme.Small, new Rectangle(16, Height - 24, Width / 2, 18), Theme.TextSub,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(g, _shift.Length > 0 ? _shift : "没有上一次可比", Theme.Small, new Rectangle(Width / 2, Height - 24, Width / 2 - 14, 18),
+                Theme.TextFaint, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+        catch (Exception ex) { Logger.Warning($"[自绘] OnPaint 异常已兜底: {ex.Message}"); }
     }
 }

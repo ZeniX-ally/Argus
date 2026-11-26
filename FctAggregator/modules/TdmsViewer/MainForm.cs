@@ -200,6 +200,7 @@ public sealed class MainForm : AppForm
 		_tabs.TabPages.Add(tabPage2);
 		_status.Items.Add(_statusText);
 		base.Controls.Add(_status);
+		ApplyIndustrialLook();
 		base.DragEnter += delegate(object? _, DragEventArgs e)
 		{
 			IDataObject? data = e.Data;
@@ -219,9 +220,55 @@ public sealed class MainForm : AppForm
 		{
 			_rsplit.Panel2MinSize = 180;
 			_split.SplitterDistance = 380;
+			ApplyIndustrialLook(); // 内嵌时 ToolHost 先跑 Theme.Apply，会把分栏面板的画布色刷白，这里再定一次
 			_rsplit.SplitterDistance = 470;
 		};
 		UpdateButtons();
+	}
+
+	/// <summary>
+	/// v3.60.0 主程序统一外观：扁平白色工具条 / 状态条；通道树、波形、数据区为白面板，之间留画布色缝；
+	/// 数据表走 Theme 表格样式（数值列仍用等宽字体）；属性表去网格线。
+	/// </summary>
+	private void ApplyIndustrialLook()
+	{
+		BackColor = Theme.Bg;
+		Theme.StyleStrip(_tool);
+		_tool.Height = 44;
+		_lblFile.Font = Theme.Small;
+		Theme.StyleStrip(_status, topLine: true);
+		_statusText.ForeColor = Theme.TextFaint;
+		_statusText.Font = Theme.Small;
+
+		_split.BackColor = Theme.Bg;
+		_split.SplitterWidth = 8;
+		_split.Panel1.Padding = new Padding(8, 8, 0, 8);
+		_split.Panel2.Padding = new Padding(0, 8, 8, 8);
+		_split.Panel1.BackColor = Theme.Bg;
+		_split.Panel2.BackColor = Theme.Bg;
+		_rsplit.BackColor = Theme.Bg;
+		_rsplit.SplitterWidth = 8;
+		_rsplit.Panel1.BackColor = Theme.Surface;
+		_rsplit.Panel2.BackColor = Theme.Surface;
+
+		_search.BorderStyle = BorderStyle.FixedSingle;
+		_search.Font = Theme.Body;
+		_tree.BorderStyle = BorderStyle.None;
+		_tree.BackColor = Theme.Surface;
+		_tree.ForeColor = Theme.TextMain;
+		_tree.ItemHeight = Math.Max(_tree.ItemHeight, 24);
+		if (_search.Parent is Panel treeHost)
+		{
+			treeHost.BackColor = Theme.Surface;
+			treeHost.Padding = new Padding(8);
+		}
+
+		Theme.Apply(_grid, isPageRoot: false);
+		_grid.DefaultCellStyle.Font = Theme.CachedFont("Consolas", 9F);
+		_props.GridLines = false;
+		_props.BorderStyle = BorderStyle.None;
+		_stat.ForeColor = Theme.TextSub;
+		_stat.Padding = new Padding(8, 0, 0, 0);
 	}
 
 	public void LoadFile(string path)

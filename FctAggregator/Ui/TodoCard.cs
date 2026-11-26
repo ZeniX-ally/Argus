@@ -59,41 +59,35 @@ public sealed class TodoCard : BoardCardBase
         g.SmoothingMode = SmoothingMode.AntiAlias;
         var r = new Rectangle(0, 0, Width - 1, Height - 1);
 
-        using (var path = MaintenanceDraw.Rounded(r, 5))
+        // 白卡细边；左侧 3px 优先级色条是唯一的色块。「未确认」用红字，不再整圈红虚线 + 实心胶囊。
+        using (var path = MaintenanceDraw.Rounded(r, 3))
         {
-            using (var bg = new SolidBrush(Hover ? Theme.RowHover : Theme.ToolAltRow))
+            using (var bg = new SolidBrush(Hover ? Theme.RowHover : Theme.Surface))
                 g.FillPath(bg, path);
-            using var pen = new Pen(Hover ? Accent : Theme.Danger, Hover ? 1.4f : 1f)
-            { DashStyle = Hover ? DashStyle.Solid : DashStyle.Dash };
+            using var pen = new Pen(Hover ? Theme.BorderHi : Theme.Border, 1f);
             g.DrawPath(pen, path);
         }
 
         var prioColor = TodoGrouping.PriorityColorOf(Item.SortCount);
         using (var bar = new SolidBrush(prioColor))
-            g.FillRectangle(bar, new Rectangle(1, 4, 4, Height - 9));
+            g.FillRectangle(bar, new Rectangle(1, 4, 3, Height - 9));
 
-        const int left = 12;
+        const int left = 14;
 
         const int tagW = 54;
         TextRenderer.DrawText(g, Item.Title, TitleFont,
             new Rectangle(left, 6, Math.Max(20, Width - left - tagW - 10), 18),
             Theme.TextMain, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
-        var tag = new Rectangle(Width - tagW - 6, 7, tagW, 16);
-        using (var tp = MaintenanceDraw.Rounded(tag, 8))
-        using (var tb = new SolidBrush(Accent))
-            g.FillPath(tb, tp);
-        TextRenderer.DrawText(g, "未确认", TagFont, tag, Color.White,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        var tag = new Rectangle(Width - tagW - 8, 7, tagW, 16);
+        TextRenderer.DrawText(g, "未确认", TagFont, tag, Theme.Danger,
+            TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
 
         var prio = $"优先级 {Item.PriorityZh}";
-        var pw = TextRenderer.MeasureText(prio, TagFont).Width + 12;
+        var pw = TextRenderer.MeasureText(prio, TagFont).Width + 4;
         var pr = new Rectangle(left, 28, pw, 16);
-        using (var pp = MaintenanceDraw.Rounded(pr, 8))
-        using (var pb = new SolidBrush(prioColor))
-            g.FillPath(pb, pp);
-        TextRenderer.DrawText(g, prio, TagFont, pr, Color.White,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        TextRenderer.DrawText(g, prio, TagFont, pr, Theme.TextFaint,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
 
         var counts = Item.MonthCount >= RepeatFailMonth.Threshold
             ? $"本月 {Item.MonthCount} 次"
@@ -127,9 +121,9 @@ public sealed class TodoCard : BoardCardBase
         TextRenderer.DrawText(g, $"最近 {ShortTime(Item.LastSeen)}", MetaFont,
             new Rectangle(left, y + 2, Math.Max(20, Width - left - 96), 16),
             Theme.TextMuted, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-        TextRenderer.DrawText(g, Hover ? "单击预览" : "必须确认", MetaFont,
+        TextRenderer.DrawText(g, Hover ? "单击预览" : "待确认", MetaFont,
             new Rectangle(Width - 92, y + 2, 86, 16),
-            Theme.BrandRed, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+            Hover ? Theme.Primary : Theme.TextFaint, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
         }
         catch (Exception ex)
         {

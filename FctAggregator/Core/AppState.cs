@@ -18,6 +18,10 @@ public static class AppState
     public static int TodayPass, TodayFail, TodayInterrupted, TodayProductCount;
     public static string TodayModelLine = "";
     public static string TodayTaktLine = "今日节拍  —    没有总时长";
+    /// <summary>今日平均节拍（秒），没有总时长时为 null。状态栏只显示一个数。</summary>
+    public static double? TodayTaktAvg;
+    /// <summary>昨日 PASS / FAIL（状态栏「比昨天」对照用）。</summary>
+    public static int YesterdayPass, YesterdayFail;
     public static List<HourlyStatItem> Hourly = new();
     public static List<TopFailItem> TopFails = new();
     public static List<LiveFailAlert> Alerts = new();
@@ -73,11 +77,17 @@ public static class AppState
         try { alerts = db.FetchRecentFailAlerts(stationId, 10, today); }
         catch (Exception ex) { Logger.Warning($"[统计] 告警流查询失败: {ex.Message}"); alerts = new(); }
         string taktLine = TodayTaktLine;
+        double? taktAvg = TodayTaktAvg;
         try
         {
-            taktLine = CycleTakt.FormatLine(CycleTakt.Compute(db.ListTodayCycles(stationId, today)));
+            var takt = CycleTakt.Compute(db.ListTodayCycles(stationId, today));
+            taktLine = CycleTakt.FormatLine(takt);
+            taktAvg = takt.Average;
         }
         catch (Exception ex) { Logger.Warning($"[统计] 节拍查询失败: {ex.Message}"); }
+        StatsData? y = null;
+        try { y = db.FetchDailyStats(stationId, DateTime.Now.AddDays(-1).ToString("yyyyMMdd")); }
+        catch (Exception ex) { Logger.Warning($"[统计] 昨日统计查询失败: {ex.Message}"); }
         if (hourly.Sum(x => x.Total) == 0 && d.TodayProductCount > 0)
             Logger.Warning($"[统计] KPI 有 {d.TodayProductCount} 台但看板小时图为 0（Top5={topFails.Count} 告警={alerts.Count}）");
         lock (_lock)
@@ -88,6 +98,8 @@ public static class AppState
             TodayProductCount = d.TodayProductCount;
             TodayModelLine = modelLine;
             TodayTaktLine = taktLine;
+            TodayTaktAvg = taktAvg;
+            if (y != null) { YesterdayPass = y.Pass; YesterdayFail = y.Fail; }
             Hourly = hourly;
             TopFails = topFails;
             Alerts = alerts;
@@ -97,13 +109,9 @@ public static class AppState
     private static string FormatModelLine(List<ModelDayStat> rows)
     {
         if (rows == null || rows.Count == 0) return "";
-        return string.Join(" · ", rows.Select(r =>
-        {
-            var name = r.Model;
-            if (name.Length == 8 && name.StartsWith("E300", StringComparison.OrdinalIgnoreCase))
-                name = name[4..];
-            return $"{name} {r.Pass}P/{r.Fail}F/{r.Total}";
-        }));
+        // 总览主视觉底行：「E3002781  7 件  FAIL 7」，多型号之间留宽空格；FAIL 为 0 时不写
+        return string.Join("      ", rows.Select(r =>
+            r.Fail > 0 ? $"{r.Model}  {r.Total} 件  FAIL {r.Fail}" : $"{r.Model}  {r.Total} 件"));
     }
 
     public static StatsSnapshot Snapshot()
@@ -120,6 +128,8 @@ public static class AppState
                 TodayProductCount = TodayProductCount,
                 TodayModelLine = TodayModelLine,
                 TodayTaktLine = TodayTaktLine,
+                TodayTaktAvg = TodayTaktAvg,
+                YesterdayPass = YesterdayPass, YesterdayFail = YesterdayFail,
                 Hourly = new List<HourlyStatItem>(Hourly),
                 TopFails = new List<TopFailItem>(TopFails),
                 Alerts = new List<LiveFailAlert>(Alerts),
@@ -137,6 +147,9 @@ public class StatsSnapshot
     public int TodayPass, TodayFail, TodayInterrupted, TodayProductCount;
     public string TodayModelLine = "";
     public string TodayTaktLine = "";
+    public double? TodayTaktAvg;
+    public int YesterdayPass, YesterdayFail;
+    public double YesterdayYield => StatsUtil.YieldPct(YesterdayPass, YesterdayFail);
     public List<HourlyStatItem> Hourly = new();
     public List<TopFailItem> TopFails = new();
     public List<LiveFailAlert> Alerts = new();

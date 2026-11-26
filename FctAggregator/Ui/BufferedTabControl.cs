@@ -7,6 +7,10 @@ namespace FctAggregator;
 internal sealed class BufferedTabControl : TabControl
 {
     private const int WsExComposited = 0x02000000;
+    private const int TcmAdjustRect = 0x1328;
+
+    /// <summary>隐藏系统页签头：切页改由顶部 <see cref="NavBar"/> 驱动，页面内容铺满整个控件。</summary>
+    public bool HideHeaders { get; set; }
 
     protected override CreateParams CreateParams
     {
@@ -16,5 +20,16 @@ internal sealed class BufferedTabControl : TabControl
             cp.ExStyle |= WsExComposited;
             return cp;
         }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        // TCM_ADJUSTRECT 返回 1 且不改矩形 = 显示区等于整个客户区（页签头和边框都不占位）
+        if (HideHeaders && m.Msg == TcmAdjustRect && !DesignMode)
+        {
+            m.Result = (IntPtr)1;
+            return;
+        }
+        base.WndProc(ref m);
     }
 }

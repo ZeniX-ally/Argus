@@ -88,17 +88,25 @@ public class MaintenanceBoard : Panel
             _todoFrom = DateTime.Today.AddDays(-Math.Max(1, AppConfig.Instance.TodoScanDays) + 1);
             _todoTo = DateTime.Today;
         }
+        return LoadSnapshotFor(_engine, _customRange ? _todoFrom : null, _customRange ? _todoTo : null);
+    }
+
+    /// <summary>
+    /// 看板 / 收件箱共用的数据加载（v3.60.0 抽成静态，待办收件箱直接复用）。from/to 为 null = 默认区间（不限，按 todo_scan_days 登记）。
+    /// </summary>
+    public static BoardSnapshot LoadSnapshotFor(Engine engine, DateTime? from, DateTime? to)
+    {
         var snap = new BoardSnapshot();
         // D5：待办加载失败时不能再静默返回空列表——空待办列会被现场误读成「没有待办」。
         // 失败标记随快照传到列头，画成可见的「加载失败」。
-        try { snap.Todos = LoadTodos(); }
+        try { snap.Todos = LoadTodosFor(engine, from, to); }
         catch (Exception ex)
         {
             Logger.Error($"[待办] 待办列表加载失败(标记为加载失败，不再显示为空): {ex}");
             snap.Todos = new List<TodoItem>();
             snap.TodoLoadFailed = true;
         }
-        var counts = _engine.Db.CountMaintenanceByStatus();
+        var counts = engine.Db.CountMaintenanceByStatus();
         foreach (var kv in counts)
         {
             var key = MaintenanceMeta.Normalize(kv.Key);
@@ -106,10 +114,10 @@ public class MaintenanceBoard : Panel
         }
         foreach (var def in MaintenanceMeta.Statuses)
         {
-            var rows = _engine.Db.ListMaintenance(def.Key, PerColumnLimit);
+            var rows = engine.Db.ListMaintenance(def.Key, PerColumnLimit);
             if (def.Key == MaintenanceMeta.DoneStatus)
             {
-                var legacy = _engine.Db.ListMaintenance(MaintenanceMeta.LegacyClosed, PerColumnLimit);
+                var legacy = engine.Db.ListMaintenance(MaintenanceMeta.LegacyClosed, PerColumnLimit);
                 if (legacy.Count > 0)
                     rows = rows.Concat(legacy)
                                .OrderByDescending(m => string.IsNullOrEmpty(m.UpdatedAt) ? m.CreatedAt : m.UpdatedAt)
@@ -133,7 +141,15 @@ public class MaintenanceBoard : Panel
             // D5：只有待办列会因待办查询失败而空——把失败画在列头上
             col.SetLoadFailed(snap.TodoLoadFailed && def.Key == MaintenanceMeta.DefaultStatus);
         }
+        OpenMaintenanceCount = snap.Counts.Where(kv => kv.Key != MaintenanceMeta.DoneStatus).Sum(kv => kv.Value);
+        TodoLoadFailed = snap.TodoLoadFailed;
+        SnapshotApplied?.Invoke();
     }
+
+    /// <summary>未完成（非「已完成」列）的维修记录数，供页头一句话用。</summary>
+    public int OpenMaintenanceCount { get; private set; }
+    public bool TodoLoadFailed { get; private set; }
+    public event Action? SnapshotApplied;
 
     public void Reload()
     {
@@ -141,17 +157,15 @@ public class MaintenanceBoard : Panel
         catch (Exception ex) { Logger.Error($"维修看板加载失败: {ex.Message}"); }
     }
 
-    private List<TodoItem> LoadTodos()
+    private static List<TodoItem> LoadTodosFor(Engine engine, DateTime? from, DateTime? to)
     {
         // D5：不再吞异常返空——空列表会被误读为「没有待办」；抛给 LoadSnapshot 标记「加载失败」
-        _engine.Db.SyncTodoItems(AppConfig.Instance.TodoScanDays);
-        var from = _customRange ? _todoFrom : (DateTime?)null;
-        var to = _customRange ? _todoTo : (DateTime?)null;
-        var list = _engine.Db.ListTodoView(from, to);
+        engine.Db.SyncTodoItems(AppConfig.Instance.TodoScanDays);
+        var list = engine.Db.ListTodoView(from, to);
         try
         {
             var (monthFrom, monthTo) = RepeatFailMonth.Range(DateTime.Today);
-            RepeatFailMonth.Apply(list, _engine.Db.CountFailDetailsByName(monthFrom, monthTo));
+            RepeatFailMonth.Apply(list, engine.Db.CountFailDetailsByName(monthFrom, monthTo));
         }
         catch (Exception ex) { Logger.Warning($"[待办] 本月失败次数标注失败: {ex.Message}"); }
         return list.Count > PerColumnLimit ? list.Take(PerColumnLimit).ToList() : list;
@@ -382,8 +396,8 @@ public class MaintenanceBoard : Panel
         private bool _loadFailed;
         private bool _highlight;
 
-        private static readonly Font HeadFont = new("Microsoft YaHei UI", 9.5F, FontStyle.Bold);
-        private static readonly Font BadgeFont = new("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
+        private static readonly Font HeadFont = new("Microsoft YaHei UI", 10F);
+        private static readonly Font BadgeFont = new("Microsoft YaHei UI", 9F);
         private static readonly Font HintFont = new("Microsoft YaHei UI", 8.5F);
 
         public StatusColumn(MaintenanceMeta.StatusDef def)
@@ -583,13 +597,16 @@ public class MaintenanceBoard : Panel
             g.SmoothingMode = SmoothingMode.AntiAlias;
             var r = _head.ClientRectangle;
 
+            // 列头：列名前一个状态色小圆点 + 底部细线；计数用灰字、「新 N」用红字，不再是实心色块
             using (var bg = new SolidBrush(_highlight ? Theme.SurfaceHi : Theme.Surface))
                 g.FillRectangle(bg, r);
-            using (var bar = new SolidBrush(_def.Accent))
-                g.FillRectangle(bar, new Rectangle(0, r.Bottom - 3, r.Width, 3));
+            using (var line = new Pen(Theme.Border))
+                g.DrawLine(line, 8, r.Bottom - 1, r.Width - 8, r.Bottom - 1);
+            using (var dot = new SolidBrush(_def.Accent))
+                g.FillEllipse(dot, 12, (r.Height - 6) / 2, 6, 6);
 
-            TextRenderer.DrawText(g, _def.Zh, HeadFont, new Rectangle(8, 0, r.Width - 54, r.Height - 3),
-                Theme.TextSub, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(g, _def.Zh, HeadFont, new Rectangle(24, 0, r.Width - 84, r.Height),
+                Theme.TextMain, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
             // D5：加载失败时把「加载失败」画在列头上（危险色），避免空列被误读为「没有待办」
             if (_loadFailed)
@@ -606,24 +623,18 @@ public class MaintenanceBoard : Panel
             }
 
             var badge = _total.ToString();
-            var bw = Math.Max(24, TextRenderer.MeasureText(badge, BadgeFont).Width + 12);
-            var br = new Rectangle(r.Width - bw - 8, (r.Height - 3 - 18) / 2, bw, 18);
-            using (var path = MaintenanceDraw.Rounded(br, 9))
-            using (var b = new SolidBrush(_def.Accent))
-                g.FillPath(b, path);
-            TextRenderer.DrawText(g, badge, BadgeFont, br, Color.White,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            var bw = Math.Max(24, TextRenderer.MeasureText(badge, BadgeFont).Width + 4);
+            var br = new Rectangle(r.Width - bw - 12, 0, bw, r.Height);
+            TextRenderer.DrawText(g, badge, BadgeFont, br, Theme.TextFaint,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
 
             if (_todoCount > 0)
             {
                 var t = $"新 {_todoCount}";
-                var tw = TextRenderer.MeasureText(t, BadgeFont).Width + 12;
-                var tr = new Rectangle(br.X - tw - 4, br.Y, tw, 18);
-                using (var path = MaintenanceDraw.Rounded(tr, 9))
-                using (var b = new SolidBrush(Theme.BrandRed))
-                    g.FillPath(b, path);
-                TextRenderer.DrawText(g, t, BadgeFont, tr, Color.White,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                var tw = TextRenderer.MeasureText(t, BadgeFont).Width + 4;
+                var tr = new Rectangle(br.X - tw - 8, 0, tw, r.Height);
+                TextRenderer.DrawText(g, t, BadgeFont, tr, Theme.Danger,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
             }
             }
             catch (Exception ex)
@@ -704,18 +715,18 @@ public sealed class MaintenanceCard : BoardCardBase
         g.SmoothingMode = SmoothingMode.AntiAlias;
         var r = new Rectangle(0, 0, Width - 1, Height - 1);
 
-        using (var path = MaintenanceDraw.Rounded(r, 5))
+        using (var path = MaintenanceDraw.Rounded(r, 3))
         {
             using (var bg = new SolidBrush(Hover ? Theme.RowHover : Theme.Surface))
                 g.FillPath(bg, path);
-            using (var pen = new Pen(Hover ? MaintenanceMeta.AccentOf(Record.Status) : Theme.CardBorder))
+            using (var pen = new Pen(Hover ? Theme.BorderHi : Theme.Border))
                 g.DrawPath(pen, path);
         }
 
         using (var sev = new SolidBrush(MaintenanceMeta.SeverityColorOf(Record.Severity)))
-            g.FillRectangle(sev, new Rectangle(1, 4, 4, Height - 9));
+            g.FillRectangle(sev, new Rectangle(1, 4, 3, Height - 9));
 
-        const int left = 12;
+        const int left = 14;
         int idW = 42;
 
         TextRenderer.DrawText(g, Record.FailItem, TitleFont,

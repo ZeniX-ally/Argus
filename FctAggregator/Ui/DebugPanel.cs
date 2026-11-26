@@ -16,29 +16,42 @@ public class DebugPanel : Panel
         BuildUi();
     }
 
+    private readonly PageHeader _header = new();
+
+    /// <summary>
+    /// 布局：页头说明 + 「清空输出」；左侧按分组三列排开的操作按钮（原来单列要滚动），右侧输出。
+    /// 危险操作（清空数据库）单独一组、红字。
+    /// </summary>
     private void BuildUi()
     {
-        Padding = new Padding(Theme.Gap);
+        Padding = new Padding(16, 8, 16, 16);
         BackColor = Theme.Bg;
 
-        var side = new Panel
-        {
-            Dock = DockStyle.Left, Width = 220, BackColor = Theme.Surface,
-            Padding = new Padding(Theme.Gap),
-        };
+        _header.Headline = "诊断与维护";
+        _header.Detail = "点左侧按钮，结果显示在右侧输出区。查库类操作在后台运行，不会卡住界面。";
+        var btnClear = _header.AddAction(Theme.MakeButton("清空输出", 92));
+        btnClear.Click += (_, _) => { _output.Clear(); _printLines = 0; };
+
+        var side = new SectionPanel("操作", 44) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, Theme.Gap, 0) };
+        side.Content.Padding = new Padding(16, 0, 8, 8);
         var nav = new FlowLayoutPanel
         {
-            Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
-            WrapContents = false, AutoScroll = true, BackColor = Theme.Surface,
-            Padding = new Padding(0, 0, SystemInformation.VerticalScrollBarWidth, 0),
+            Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true, AutoScroll = true, BackColor = Theme.Surface,
         };
-        side.Controls.Add(nav);
+        side.Content.Controls.Add(nav);
 
-        int ChildWidth() => Math.Max(120, nav.ClientSize.Width - nav.Padding.Horizontal - 2);
+        // 三列：按钮宽 = (可用宽 - 每个按钮右侧间距) / 3；分组标签占满一行
+        const int colGap = 8;
+        int FullWidth() => Math.Max(200, nav.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 4);
+        const int cols = 3;
+        int HalfWidth() => (FullWidth() - colGap * cols) / cols;
         void FitNav()
         {
-            int w = ChildWidth();
-            foreach (Control c in nav.Controls) c.Width = w;
+            nav.SuspendLayout();
+            foreach (Control c in nav.Controls)
+                c.Width = c is Label ? FullWidth() : HalfWidth();
+            nav.ResumeLayout();
         }
         nav.Resize += (_, _) => FitNav();
 
@@ -47,18 +60,17 @@ public class DebugPanel : Panel
         {
             nav.Controls.Add(new Label
             {
-                Text = t, AutoSize = false, Width = ChildWidth(), Height = 22,
-                ForeColor = Theme.TextFaint, Font = Theme.Tiny,
+                Text = t, AutoSize = false, Width = FullWidth(), Height = 20,
+                ForeColor = Theme.TextFaint, Font = Theme.Small, BackColor = Theme.Surface,
                 TextAlign = ContentAlignment.BottomLeft,
-                Margin = new Padding(0, firstTag ? 0 : 10, 0, 2),
+                Margin = new Padding(0, firstTag ? 0 : 8, 0, 4),
             });
             firstTag = false;
         }
         void AddBtn(string t, Action a, bool danger = false)
         {
-            var b = Theme.MakeButton(t, ChildWidth());
-            b.Width = ChildWidth();
-            b.Margin = new Padding(0, 0, 0, 4);
+            var b = Theme.MakeButton(t, HalfWidth());
+            b.Margin = new Padding(0, 0, colGap, 5);
             if (danger) b.ForeColor = Theme.Danger;
             b.Click += (_, _) => { try { a(); } catch (Exception ex) { Print($"错误: {ex.Message}"); } };
             nav.Controls.Add(b);
@@ -74,12 +86,11 @@ public class DebugPanel : Panel
         AddBtn("机台检测", TestStation);
         AddBtn("型号发现", TestModels);
         AddBtn("设备状态", TestDevices);
-        AddTag("查询");
+        AddTag("查询与待办");
         AddBtn("最近10条FAIL", QueryFails);
         AddBtn("今日统计", QueryToday);
         AddBtn("当月库统计", QueryMonth);
         AddBtn("最大SN", QueryMaxSn);
-        AddTag("待办");
         AddBtn("待办登记", TodoSync);
         AddBtn("合并预览", TodoPreview);
         AddTag("配置");
@@ -91,19 +102,33 @@ public class DebugPanel : Panel
         AddBtn("查看日志", ShowLogs);
         AddBtn("导出日志", ExportLogs);
         AddBtn("打开目录", OpenLogDir);
-        AddTag("数据");
+        AddTag("危险操作");
         AddBtn("清空数据库", ClearDb, danger: true);
         FitNav();
 
         _output = new TextBox
         {
             Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both,
-            Font = Theme.Mono, WordWrap = false, BorderStyle = BorderStyle.FixedSingle,
-            BackColor = Theme.Surface,
+            Font = Theme.Mono, WordWrap = false, BorderStyle = BorderStyle.None,
+            BackColor = Theme.Surface, ForeColor = Theme.TextMain,
         };
+        var output = new SectionPanel("输出", 44) { Dock = DockStyle.Fill, Margin = new Padding(0) };
+        output.Content.Padding = new Padding(16, 0, 4, 8);
+        output.Content.Controls.Add(_output);
 
-        Controls.Add(_output);
-        Controls.Add(side);
+        var body = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Theme.Bg,
+            Tag = Theme.SkipTag, Margin = new Padding(0), Padding = new Padding(0),
+        };
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 420f));
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        body.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        body.Controls.Add(side, 0, 0);
+        body.Controls.Add(output, 1, 0);
+
+        Controls.Add(body);
+        Controls.Add(_header);
     }
 
     private void Print(string text)

@@ -175,7 +175,7 @@ public sealed partial class Database
             SELECT r.model, r.sn,
                    COALESCE(NULLIF(fi.ts,''), r.batch_timestamp, r.test_date) AS ts,
                    COALESCE(NULLIF(fi.test_name,''), r.fail_reason, '') AS item,
-                   fi.value_text, fi.value, fi.lolim, fi.hilim, COALESCE(fi.unit,'')
+                   fi.value_text, fi.value, fi.lolim, fi.hilim, COALESCE(fi.unit,''), COALESCE(r.xml_path,'')
               FROM test_records r
               LEFT JOIN fail_items fi ON fi.record_id = r.id
              WHERE r.result='FAIL' AND {RTestDateRangeClosed}
@@ -199,6 +199,7 @@ public sealed partial class Database
                 LoLim = rd.IsDBNull(6) ? null : rd.GetDouble(6),
                 HiLim = rd.IsDBNull(7) ? null : rd.GetDouble(7),
                 Unit = rd.IsDBNull(8) ? "" : rd.GetString(8),
+                XmlPath = rd.IsDBNull(9) ? "" : rd.GetString(9),
                 HasDetail = true,
             });
         }

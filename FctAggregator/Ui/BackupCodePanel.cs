@@ -5,8 +5,14 @@ namespace FctAggregator;
 public sealed class BackupCodePanel : Panel
 {
     private readonly Engine _engine;
-    private Label _status = null!;
-    private ListView _backupList = null!;
+    private readonly PageHeader _header = new();
+    private DataGridView _backupList = null!;
+    private readonly Label _emptyBackup = new()
+    {
+        Dock = DockStyle.Fill, Visible = false, AutoSize = false, TextAlign = ContentAlignment.MiddleCenter,
+        Font = Theme.Body, ForeColor = Theme.TextFaint, BackColor = Theme.Surface,
+        Text = "还没有备份记录。点右上角「立即备份」做第一次备份。",
+    };
     private Button _btnBackup = null!;
     private TextBox _txtSource = null!;
     private TextBox _txtBackupDir = null!;
@@ -19,94 +25,139 @@ public sealed class BackupCodePanel : Panel
         _engine = engine;
         Dock = DockStyle.Fill;
         BackColor = Theme.Bg;
-        Padding = new Padding(Theme.Gap);
+        Padding = new Padding(16, 8, 16, 16);
         BuildUi();
         Refresh2();
     }
 
+    /// <summary>
+    /// 布局：页头一句「最近一次备份在什么时候」+ 自动策略说明，右侧 打开备份目录 / 立即备份（主操作）；
+    /// 左侧备份记录表，右侧目录设置（标签在上、输入框在下，保存按钮跟在设置下面）。
+    /// </summary>
     private void BuildUi()
     {
-        // Seq 代码管理已移除 → 备份面板独占整页（单栏，不再左右分栏）
-        var host = new SectionPanel("测试程序备份") { Dock = DockStyle.Fill };
-        host.Content.Controls.Add(BuildBackupPane());
-        Controls.Add(host);
+        _header.Headline = "正在加载备份记录…";
+        var btnOpen = _header.AddAction(Theme.MakeButton("打开备份目录", 112));
+        btnOpen.Click += (_, _) => OpenBackupDir();
+        _btnBackup = _header.AddAction(Theme.MakeButton("立即备份", 96, primary: true));
+        _btnBackup.Click += (_, _) => StartBackup();
+
+        _backupList = new DataGridView
+        {
+            Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, AllowUserToResizeRows = false,
+            RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, Font = Theme.Body,
+            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
+        };
+        void Col(string key, string head, int width, bool fill = false)
+        {
+            _backupList.Columns.Add(key, head);
+            var c = _backupList.Columns[key]!;
+            c.Width = width;
+            c.SortMode = DataGridViewColumnSortMode.NotSortable;
+            if (fill) { c.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill; c.MinimumWidth = 160; }
+        }
+        Col("time", "时间", 150);
+        Col("trigger", "方式", 60);
+        Col("size", "大小", 84);
+        Col("files", "文件数", 70);
+        Col("state", "状态", 70);
+        Col("path", "路径", 300, fill: true);
+        Theme.Apply(_backupList, isPageRoot: false);
+
+        var records = new SectionPanel("备份记录", 44) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, Theme.Gap, 0) };
+        records.Content.Padding = new Padding(8, 0, 8, 4);
+        records.Content.Controls.Add(_backupList);
+        records.Content.Controls.Add(_emptyBackup);
+
+        var settings = new SectionPanel("目录", 44) { Dock = DockStyle.Fill, Margin = new Padding(0) };
+        settings.Content.Padding = new Padding(20, 4, 20, 16);
+        settings.Content.Controls.Add(BuildSettings());
+
+        var body = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Theme.Bg,
+            Tag = Theme.SkipTag, Margin = new Padding(0), Padding = new Padding(0),
+        };
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 380f));
+        body.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        body.Controls.Add(records, 0, 0);
+        body.Controls.Add(settings, 1, 0);
+
+        Controls.Add(body);
+        Controls.Add(_header);
     }
 
-    private Control BuildBackupPane()
+    private Control BuildSettings()
     {
-        var host = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface };
         var cfg = _engine.Config;
         _txtSource = NewPathBox(cfg.FctProgramSourceRoot);
         _txtBackupDir = NewPathBox(cfg.FctProgramBackupDir);
 
-        var bar = new FlowLayoutPanel
+        var host = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface };
+        var note = new Label
         {
-            Dock = DockStyle.Top, Height = 40, FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false, BackColor = Theme.Surface, Padding = new Padding(0, 4, 0, 0),
+            Dock = DockStyle.Top, Height = 48, AutoSize = false, Font = Theme.Small, ForeColor = Theme.TextFaint,
+            BackColor = Theme.Surface, Padding = new Padding(0, 6, 0, 0),
+            Text = "测试程序目录不存在时，会按 FCT.ini 的实际位置自动找到 FTS 目录。保存后写入 config.json。",
         };
-        _btnBackup = Theme.MakeButton("立即备份", 96, primary: true);
-        _btnBackup.Click += (_, _) => StartBackup();
-        var btnOpen = Theme.MakeButton("打开备份目录", 110);
-        btnOpen.Click += (_, _) => OpenBackupDir();
-        var btnRefresh = Theme.MakeButton("刷新记录", 90);
-        btnRefresh.Click += (_, _) => Refresh2();
-        var btnSave = Theme.MakeButton("保存目录", 90);
+        var btnSave = Theme.MakeButton("保存目录", 96);
         btnSave.Click += (_, _) => SavePaths();
-        bar.Controls.AddRange(new Control[] { _btnBackup, btnOpen, btnRefresh, btnSave });
+        var saveRow = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Theme.Surface, Padding = new Padding(0, 12, 0, 0) };
+        btnSave.Dock = DockStyle.Left;
+        saveRow.Controls.Add(btnSave);
 
-        _status = new Label
-        {
-            Dock = DockStyle.Top, Height = 40, ForeColor = Theme.TextSub, Font = Theme.Small,
-            TextAlign = ContentAlignment.MiddleLeft,
-        };
-
-        _backupList = MakeList("时间", 140, "触发", 72, "大小", 80, "文件数", 64, "状态", 64, "路径", 280);
-        _backupList.Dock = DockStyle.Fill;
-
-        host.Controls.Add(_backupList);
-        host.Controls.Add(_status);
-        host.Controls.Add(bar);
+        // Dock=Top 逆序添加：最后加的在最上面
+        host.Controls.Add(note);
+        host.Controls.Add(saveRow);
         host.Controls.Add(MakePathRow("备份到", _txtBackupDir, () => BrowseInto(_txtBackupDir, "选择备份输出目录")));
-        host.Controls.Add(MakePathRow("程序目录", _txtSource, () => BrowseInto(_txtSource, "选择测试程序根目录（各机台文件夹名可不同）")));
+        host.Controls.Add(MakePathRow("测试程序目录", _txtSource, () => BrowseInto(_txtSource, "选择测试程序根目录（各机台文件夹名可不同）")));
         return host;
     }
 
     private static TextBox NewPathBox(string text) => new()
     {
-        Text = text, Font = Theme.Small, BorderStyle = BorderStyle.FixedSingle,
+        Text = text, Font = Theme.Body, BorderStyle = BorderStyle.FixedSingle,
         Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top,
     };
 
+    /// <summary>一组「标签在上、输入框 + 浏览在下」。</summary>
     private static Panel MakePathRow(string label, TextBox box, Action browse)
     {
-        var row = new Panel { Dock = DockStyle.Top, Height = 28, BackColor = Theme.Surface, Padding = new Padding(0, 2, 0, 0) };
+        var row = new Panel { Dock = DockStyle.Top, Height = 62, BackColor = Theme.Surface, Padding = new Padding(0, 8, 0, 0) };
         var lbl = new Label
         {
-            Text = label, Dock = DockStyle.Left, Width = 64, Height = 24,
-            ForeColor = Theme.TextFaint, Font = Theme.Tiny, TextAlign = ContentAlignment.MiddleLeft,
+            Text = label, Dock = DockStyle.Top, Height = 22, AutoSize = false,
+            ForeColor = Theme.TextFaint, Font = Theme.Small, TextAlign = ContentAlignment.MiddleLeft, BackColor = Theme.Surface,
         };
-        var btn = Theme.MakeButton("浏览", 52);
+        var line = new Panel { Dock = DockStyle.Top, Height = 28, BackColor = Theme.Surface };
+        var btn = Theme.MakeButton("浏览", 56);
         btn.Dock = DockStyle.Right;
-        btn.Height = 24;
-        btn.Margin = new Padding(4, 0, 0, 0);
+        btn.Margin = new Padding(0);
         btn.Click += (_, _) => browse();
+        var gap = new Panel { Dock = DockStyle.Right, Width = 6, BackColor = Theme.Surface };
         box.Dock = DockStyle.Fill;
-        row.Controls.Add(box);
-        row.Controls.Add(btn);
+        box.AccessibleName = label;
+        line.Controls.Add(box);
+        line.Controls.Add(gap);
+        line.Controls.Add(btn);
+        row.Controls.Add(line);
         row.Controls.Add(lbl);
         return row;
     }
 
-    private static ListView MakeList(params object[] cols)
+    private void SetStatus(string headline, string detail, bool bad = false)
     {
-        var lv = new ListView
-        {
-            View = View.Details, FullRowSelect = true, GridLines = true,
-            Font = Theme.Mono, HideSelection = false,
-        };
-        for (int i = 0; i + 1 < cols.Length; i += 2)
-            lv.Columns.Add((string)cols[i], (int)cols[i + 1]);
-        return lv;
+        _header.Headline = headline;
+        _header.HeadlineColor = bad ? Theme.Danger : Theme.TextMain;
+        _header.Detail = detail;
+    }
+
+    /// <summary>实际备份源：配置目录不存在时用自动识别的 FTS 目录（与 FctProgramBackup.Run 同一套规则）。</summary>
+    private static string EffectiveSource(AppConfig cfg)
+    {
+        var det = AutoDetect.Get(AutoDetect.KeyFtsRoot);
+        return det is { Found: true } ? det.Value : cfg.FctProgramSourceRoot;
     }
 
     public void Refresh2()
@@ -116,8 +167,6 @@ public sealed class BackupCodePanel : Panel
         int gen = ++_refreshGen;
         var cfg = _engine.Config;
         var db = _engine.Db;
-        if (_status.Text.Length == 0)
-            _status.Text = $"源 {cfg.FctProgramSourceRoot}  →  {cfg.FctProgramBackupDir}\n正在加载备份记录…";
         Task.Run(() =>
         {
             try
@@ -140,9 +189,9 @@ public sealed class BackupCodePanel : Panel
                 UiAsync.Post(this, () =>
                 {
                     _refreshBusy = false;
-                    // D5：失败必须可见——原实现只打日志，_status 永驻「正在加载备份记录…」
-                    if (_status != null && !IsDisposed)
-                        _status.Text = $"备份记录加载失败：{ex.Message}\n（下方可能是上一次的数据，点「刷新」重试）";
+                    // D5：失败必须可见——原实现只打日志，状态永驻「正在加载备份记录…」
+                    if (!IsDisposed)
+                        SetStatus("备份记录加载失败", $"{ex.Message}。下方可能是上一次的数据，点顶栏「刷新」重试。", bad: true);
                 });
             }
         });
@@ -150,36 +199,36 @@ public sealed class BackupCodePanel : Panel
 
     private void ApplyBackupUi(AppConfig cfg, FctProgramBackupRecord? last, List<FctProgramBackupRecord> backups)
     {
-        var lastTxt = last == null ? "尚未备份" : last.CreatedAt;
         if (_txtSource != null && !_txtSource.Focused) _txtSource.Text = cfg.FctProgramSourceRoot;
         if (_txtBackupDir != null && !_txtBackupDir.Focused) _txtBackupDir.Text = cfg.FctProgramBackupDir;
-        _status.Text = $"源 {cfg.FctProgramSourceRoot}  →  {cfg.FctProgramBackupDir}\n" +
-                       $"自动：每月一次  ·  磁盘保留 {cfg.FctProgramBackupKeep} 份  ·  最近成功：{lastTxt}";
+        var src = EffectiveSource(cfg);
+        var srcNote = string.Equals(src, cfg.FctProgramSourceRoot, StringComparison.OrdinalIgnoreCase) ? src : $"{src}（自动识别）";
+        var policy = cfg.FctProgramBackupEnabled ? $"自动每月一次，磁盘保留 {cfg.FctProgramBackupKeep} 份" : "自动备份已关闭";
+        SetStatus(last == null ? "还没有备份过测试程序" : $"最近一次备份  {last.CreatedAt}",
+            $"{policy}      {srcNote}  →  {cfg.FctProgramBackupDir}");
         FillBackupList(backups);
     }
 
     private void FillBackupList(List<FctProgramBackupRecord> backups)
     {
-        _backupList.BeginUpdate();
-        _backupList.Items.Clear();
+        _backupList.SuspendLayout();
+        _backupList.Rows.Clear();
         foreach (var r in backups)
         {
-            var size = ByteUtil.MbGb(r.ZipBytes);
             var st = r.Status != "ok" ? r.Status : (r.ZipExists ? "有文件" : "已清理");
-            var item = new ListViewItem(r.CreatedAt);
-            item.SubItems.Add(r.Trigger == FctProgramBackup.TriggerScheduled ? "自动" : "手动");
-            item.SubItems.Add(size);
-            item.SubItems.Add(r.FileCount.ToString());
-            item.SubItems.Add(st);
-            item.SubItems.Add(r.ZipPath);
-            item.Tag = r;
-            if (r.Status != "ok") item.ForeColor = Theme.Danger;
-            else if (!r.ZipExists) item.ForeColor = Theme.TextFaint;
-            _backupList.Items.Add(item);
+            int i = _backupList.Rows.Add(r.CreatedAt, r.Trigger == FctProgramBackup.TriggerScheduled ? "自动" : "手动",
+                ByteUtil.MbGb(r.ZipBytes), r.FileCount.ToString(), st, r.ZipPath);
+            var row = _backupList.Rows[i];
+            row.Tag = r;
+            if (r.Status != "ok") row.DefaultCellStyle.ForeColor = Theme.Danger;
+            else if (!r.ZipExists) row.DefaultCellStyle.ForeColor = Theme.TextFaint;
+            row.Cells[5].Style.ForeColor = r.Status != "ok" ? Theme.Danger : Theme.TextFaint;
         }
-        if (_backupList.Items.Count == 0)
-            _backupList.Items.Add(new ListViewItem("（尚无备份记录）"));
-        _backupList.EndUpdate();
+        // 空状态：表格让位给一句居中的提示（原来把提示塞进第一行第一格，被列宽截断）
+        bool empty = backups.Count == 0;
+        _backupList.Visible = !empty;
+        _emptyBackup.Visible = empty;
+        _backupList.ResumeLayout();
     }
 
     private void BrowseInto(TextBox box, string title)
@@ -246,7 +295,7 @@ public sealed class BackupCodePanel : Panel
         }
         _busy = true;
         _btnBackup.Enabled = false;
-        _status.Text = $"正在压缩 {cfg.FctProgramSourceRoot} → {cfg.FctProgramBackupDir}，大目录可能需数分钟…";
+        SetStatus("正在备份…", $"正在压缩 {EffectiveSource(cfg)} → {cfg.FctProgramBackupDir}，大目录可能要几分钟");
         var db = _engine.Db;
         var sid = _engine.ResolvedStationId;
         Task.Run(() =>
@@ -262,7 +311,7 @@ public sealed class BackupCodePanel : Panel
                 {
                     _busy = false;
                     _btnBackup.Enabled = true;
-                    _status.Text = $"备份失败：{ex.Message}";
+                    SetStatus("备份失败", ex.Message, bad: true);
                     MessageBox.Show($"备份失败：{ex.Message}", "备份", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 });
                 return;
