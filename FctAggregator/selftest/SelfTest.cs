@@ -7193,5 +7193,11 @@ Argus 统一发布包  v{newer}
         var m2 = DeployEngine.MergeConfigForTest("{\"a\":1,\"webhook_url\":\"\"}", "{\"a\":99,\"auto_start\":true,\"agg_x\":1}");
         Check(m2.Contains("\"a\": 99") || m2.Contains("\"a\":99"), "更新器: 合并保留现场同键值");
         Check(m2.Contains("auto_start") && !m2.Contains("agg_x"), "更新器: 合并留 auto_start、弃 agg_*");
+
+        // ── 默认包来源（v3.62.1）──
+        Check(UpdaterScan.DefaultShareSource.StartsWith(@"\\", StringComparison.Ordinal)
+            && UpdaterScan.DefaultShareSource.Contains("PEU-G49-FCT1")
+            && UpdaterScan.DefaultShareSource.Contains("share_folder"),
+            "更新器: 默认包来源是产线共享 UNC（PEU-G49-FCT1\\share_folder）");
     }
 }

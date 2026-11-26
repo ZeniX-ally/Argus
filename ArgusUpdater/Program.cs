@@ -99,7 +99,11 @@ static class Program
         {
             var scanDirs = new List<string>();
             if (!string.IsNullOrWhiteSpace(source)) scanDirs.Add(source);
-            else scanDirs.Add(AppContext.BaseDirectory);
+            else
+            {
+                scanDirs.Add(FctAggregator.UpdaterCore.UpdaterScan.DefaultShareSource); // 产线共享优先（v3.62.1）
+                scanDirs.Add(AppContext.BaseDirectory);
+            }
             FctAggregator.UpdaterCore.UpdaterScan.PackageInfo? best = null;
             foreach (var d in scanDirs)
             {

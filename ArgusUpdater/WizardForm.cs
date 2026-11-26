@@ -216,15 +216,19 @@ public sealed class WizardForm : AppForm
 
     private void InitialScan()
     {
-        // 启动时：包来源默认填更新器自身所在目录（U盘/共享直接拷过来的场景一步到位）；
-        // 里面没包就留空等用户填。安装位置扫描并行进行。
+        // 启动时：包来源默认产线共享目录（v3.62.1）；共享不可达时回落更新器自身所在目录
+        // （U盘/共享直接拷过来的场景）。两边都没包就留着等用户改路径手动扫。
         var selfDir = AppContext.BaseDirectory;
         try
         {
-            if (UpdaterScan.ScanPackages(selfDir).Count > 0)
+            if (Directory.Exists(UpdaterScan.DefaultShareSource))
+                _txtSource.Text = UpdaterScan.DefaultShareSource;
+            else if (UpdaterScan.ScanPackages(selfDir).Count > 0)
                 _txtSource.Text = selfDir;
+            else
+                _txtSource.Text = UpdaterScan.DefaultShareSource; // 默认仍显示共享，用户一眼知道该拷到哪
         }
-        catch { }
+        catch { _txtSource.Text = UpdaterScan.DefaultShareSource; }
         ScanInstalls();
         if (_txtSource.Text.Length > 0) ScanPackages();
     }

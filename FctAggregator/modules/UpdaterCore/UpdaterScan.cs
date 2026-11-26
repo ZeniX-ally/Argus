@@ -11,6 +11,10 @@ namespace FctAggregator.UpdaterCore;
 /// </summary>
 public static class UpdaterScan
 {
+    /// <summary>产线更新包共享目录（v3.62.1 起默认包来源）。发版后把 Releases\vX\ 里的 zip 拷进这里，
+    /// 机台上的更新器不填路径直接能用。本目录在产线网上，开发机不可达属正常。</summary>
+    public const string DefaultShareSource = @"\\PEU-G49-FCT1\share_folder\Argus更新套件";
+
     /// <summary>历史遗留 exe 名（v2.x 时代分体程序，升级时必须清理）。</summary>
     public static readonly string[] LegacyExeNames =
         { "FCT-Aggregator.exe", "FCT-FailRanker.exe", "FCT-Fetcher.exe", "FCT-TdmsViewer.exe" };
