@@ -48,23 +48,52 @@ public static class UpdateChecker
         catch {  }
     }
 
+    /// <summary>v3.64.0 全自动更新：默认共享源提供者。生产 = 产线共享（UpdaterScan.DefaultShareSource）；
+    /// 自检注入临时目录验证接线（参照 AutoDetect.DriveRootsProvider 模式）。</summary>
+    public static Func<string> DefaultShareSourceProvider { get; set; } = () => UpdaterCore.UpdaterScan.DefaultShareSource;
+
+    /// <summary>v3.64.0 扫描并发闸门：一轮没跑完下一轮不开（UNC 不可达时扫描可能卡数秒，
+    /// 5 分钟周期叠加会堵线程池）。返回 false = 已在扫描中。</summary>
+    private static int _scanInFlight;
+
+    public static bool TryBeginScan() => Interlocked.CompareExchange(ref _scanInFlight, 1, 0) == 0;
+    public static void EndScan() => Interlocked.Exchange(ref _scanInFlight, 0);
+
+    /// <summary>zip 可用性预检：零字节/半截拷贝（拷到一半的包）直接当没看见——
+    /// 不暂存、不报错、不刷日志，拷完整后下一轮自然扫到。纯函数，供自检断言。</summary>
+    public static bool IsUsableZip(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            if (new FileInfo(path).Length <= 0) return false;
+            using var zip = ZipFile.OpenRead(path);
+            return zip.Entries.Count > 0;
+        }
+        catch { return false; }
+    }
+
     public static UpdateInfo? Scan(string? updateDir = null, Database? db = null)
     {
         try
         {
-            var dir = ResolveScanDir(updateDir);
-            if (!Directory.Exists(dir)) return null;
             var prompted = PromptedVersions(db);
-
             UpdateInfo? best = null;
-            foreach (var f in Directory.EnumerateFiles(dir, "Argus*.zip", SearchOption.TopDirectoryOnly))
+            // v3.64.0 双源扫描：只读源（共享）与本机 update_dir 都扫取最高版本——
+            // 共享不可达静默跳过（每 5 分钟一轮，下轮再试），本机兜底 U 盘拷贝场景。
+            foreach (var dir in ResolveScanDirs(updateDir))
             {
-                var ver = ParseZipVersion(Path.GetFileName(f));
-                if (ver == null) continue;
-                if (ver <= CurrentVersion) continue;
-                if (prompted.Contains(ver)) continue;
-                if (best == null || ver > best.Version)
+                if (!Directory.Exists(dir)) continue;
+                foreach (var f in Directory.EnumerateFiles(dir, "Argus*.zip", SearchOption.TopDirectoryOnly))
+                {
+                    var ver = ParseZipVersion(Path.GetFileName(f));
+                    if (ver == null) continue;
+                    if (ver <= CurrentVersion) continue;
+                    if (prompted.Contains(ver)) continue;
+                    if (best != null && ver <= best.Version) continue;
+                    if (!IsUsableZip(f)) continue; // 半截拷贝/零字节：当没看见
                     best = new UpdateInfo { Version = ver, ZipPath = f };
+                }
             }
             return best;
         }
@@ -75,13 +104,32 @@ public static class UpdateChecker
         }
     }
 
+    /// <summary>v3.64.0：扫描目录列表（去重，保序）。显式指定目录时只扫它（老接口/自检）；
+    /// 否则扫 [只读源(或默认共享), 本机 update_dir]。空 update_source = 默认产线共享，
+    /// 合并配置保下的现场 "" 自动落到新默认——存量机台升级即开箱接入共享热更。</summary>
+    public static IReadOnlyList<string> ResolveScanDirs(string? updateDir = null)
+    {
+        var list = new List<string>();
+        if (updateDir != null)
+        {
+            list.Add(ResolveUpdateDir(updateDir));
+            return list;
+        }
+        var src = AppConfig.Instance.UpdateSource;
+        if (string.IsNullOrWhiteSpace(src)) src = DefaultShareSourceProvider();
+        else if (!Path.IsPathRooted(src)) src = Path.Combine(AppConfig.BaseDir, src);
+        if (!string.IsNullOrWhiteSpace(src)) list.Add(src);
+        var local = ResolveUpdateDir();
+        if (!list.Any(x => string.Equals(x.TrimEnd('\\', '/'), local.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)))
+            list.Add(local);
+        return list;
+    }
+
     public static string ResolveScanDir(string? updateDir = null)
     {
-        // 调用方显式指定目录优先（老接口/测试）；否则看只读源，未配源则回落本地 update_dir
-        if (updateDir != null) return ResolveUpdateDir(updateDir);
-        var src = AppConfig.Instance.UpdateSource;
-        if (string.IsNullOrWhiteSpace(src)) return ResolveUpdateDir();
-        return Path.IsPathRooted(src) ? src : Path.Combine(AppConfig.BaseDir, src);
+        // 兼容老断言/调用：返回扫描列表的第一个（主源）。全量扫描请用 ResolveScanDirs。
+        var dirs = ResolveScanDirs(updateDir);
+        return dirs.Count > 0 ? dirs[0] : ResolveUpdateDir();
     }
 
     public static string ResolveUpdateDir(string? updateDir = null)
@@ -107,10 +155,16 @@ public static class UpdateChecker
     {
         try
         {
-            var dir = ResolveScanDir(updateDir);
-            var rel = Path.Combine(dir, "RELEASE.txt");
-            if (!File.Exists(rel)) return "";
-            var lines = File.ReadAllLines(rel, Encoding.UTF8);
+            // v3.64.0 双源：主源没有 RELEASE.txt 时看本机目录（包在哪读的说明就读哪份，按目录序取第一份）
+            var lines = (string[]?)null;
+            foreach (var dir in ResolveScanDirs(updateDir))
+            {
+                var rel = Path.Combine(dir, "RELEASE.txt");
+                if (!File.Exists(rel)) continue;
+                lines = File.ReadAllLines(rel, Encoding.UTF8);
+                break;
+            }
+            if (lines == null) return "";
 
             // 审计修复：两段版本（如 3.49）没有 Build，ToString(>=3) 抛 ArgumentException → 发布说明读不出。
             var target = ver.Build < 0 ? ver.ToString(2) : ver.ToString(ver.Revision > 0 ? 4 : 3);

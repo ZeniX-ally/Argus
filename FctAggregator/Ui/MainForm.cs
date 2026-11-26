@@ -602,8 +602,21 @@ public class MainForm : AppForm
     {
         // 审计 D3：扫描/解压/整目录复制曾在 UI 线程同步执行——data 大时窗口白屏无响应。全部移入后台线程，
         // UI 线程只做 BeginInvoke 收尾（通知/重启计时器）。
+        // v3.64.0 并发闸门：UNC 不可达时扫描可能卡数秒，一轮没跑完下一轮不开，防线程池叠加。
+        if (!UpdateChecker.TryBeginScan()) return;
         var db = _engine.Db;
         Task.Run(() =>
+        {
+            try
+            {
+                AutoUpdateCheckWorker(db);
+            }
+            finally { UpdateChecker.EndScan(); }
+        });
+    }
+
+    private void AutoUpdateCheckWorker(Database db)
+    {
         {
             UpdateInfo? info = null;
             try { info = UpdateChecker.Scan(db: db); }
@@ -635,7 +648,7 @@ public class MainForm : AppForm
                 t.Tick += (_, _) => { t.Stop(); t.Dispose(); RequestExit(); };
                 t.Start();
             });
-        });
+        }
     }
 
     protected override void WndProc(ref Message m)

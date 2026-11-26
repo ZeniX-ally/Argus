@@ -54,7 +54,9 @@ public class AppConfig
     public int FctProgramBackupKeep { get; set; } = 10;
 
     public string UpdateDir { get; set; } = "data/updates";
-    /// <summary>只读更新源（共享文件夹/UNC 盘），非空时替代 UpdateDir 供扫描，暂存/备份仍落本机 UpdateDir。</summary>
+    /// <summary>只读更新源（共享文件夹/UNC 盘）。空 = v3.64.0 起默认产线共享（UpdaterScan.DefaultShareSource），
+    /// 存量机台升级后自动接入共享热更；非空用配的值。本机 update_dir 恒为兜底扫描源，暂存/备份仍落本机。
+    /// 想彻底关闭自动更新用 auto_update=false（总开关），不要靠清空本键。</summary>
     public string UpdateSource { get; set; } = "";
     public bool AutoUpdate { get; set; } = true;
 

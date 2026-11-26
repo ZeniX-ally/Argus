@@ -46,6 +46,9 @@ class SelfTest
         Console.WriteLine($"DPI 感知: {Application.HighDpiMode}");
         // 自动感知的磁盘扫描在自检里关掉：开发机上的真实 D:\Results 不能被「results_root 不存在」类断言意外扫到
         AutoDetect.DriveRootsProvider = () => Array.Empty<string>();
+        // v3.64.0：默认共享源在自检里指向不存在的路径——产线机上 Scan 扫到真实共享包会让断言不确定。
+        // 双源接线本身由 RunAutoUpdateWiringTests 注入临时目录验证。
+        UpdateChecker.DefaultShareSourceProvider = () => Path.Combine(Path.GetTempPath(), "argus-no-such-share-zz");
 
         var work = Path.Combine(Path.GetTempPath(), "fct_agg_" + Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(work);
@@ -1340,8 +1343,22 @@ class SelfTest
         Console.WriteLine("\n【v3.63.0 判责内核】证据发射 / 合成 / 权重 / 持久化 / 复测翻转 / 回填");
         RunJudgmentTests(work);
 
+        Console.WriteLine("\n【v3.64.0 全自动更新】默认共享接线 / 双源扫描 / 半截包预检 / 并发闸门");
+        RunAutoUpdateWiringTests(work);
+
         Console.WriteLine(_fail == 0 ? "\n==== 全部通过 ====" : $"\n==== {_fail} 项失败 ====");
         return _fail == 0 ? 0 : 1;
+    }
+
+    /// <summary>造一个真实可解压的 zip（含一个文件）。v3.64.0 起扫描带可用性预检，
+    /// 旧的「写几个 PK 字节」假包不再会被扫到，夹具必须全真。</summary>
+    static void MakeRealZip(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Create);
+        using var zip = new ZipArchive(fs, ZipArchiveMode.Create);
+        var e = zip.CreateEntry("payload.bin");
+        using var w = e.Open();
+        w.WriteByte(1);
     }
 
     static void RunUpdateCheckerTests(string work)
@@ -1364,7 +1381,7 @@ class SelfTest
         var newer = new Version(cur.Major + 1, 0, 0);
 
         var zipPath = Path.Combine(updDir, $"Argus-v{newer}-update.zip");
-        using (var fs = File.Create(zipPath)) { fs.Write(new byte[] { 0x50, 0x4B, 0x05, 0x06 }, 0, 4); }
+        MakeRealZip(zipPath);
 
         var info = UpdateChecker.Scan(updDir, db);
         Check(info != null && info.Version == newer, $"扫描到新包 v{newer}（当前 v{cur}）");
@@ -1395,7 +1412,7 @@ Argus 统一发布包  v{newer}
         Check(!notes.Contains("纯净性声明"), "特点段不越界到下一节（到分隔线/标题为止）");
 
         var curZip = Path.Combine(updDir, $"Argus-v{cur}-update.zip");
-        using (var fs = File.Create(curZip)) { fs.Write(new byte[] { 0x50, 0x4B, 0x05, 0x06 }, 0, 4); }
+        MakeRealZip(curZip);
         Check(UpdateChecker.Scan(updDir, db) == null, "与当前版本相同的包不触发（已提示的仍被过滤）");
 
         // 审计 C4 回归：换装语义——未锁定直接覆盖、被本进程加载锁定的文件先改名 *.old 让位再覆盖
@@ -1440,7 +1457,7 @@ Argus 统一发布包  v{newer}
         var srcOnly = Path.Combine(root, "src_only");
         Directory.CreateDirectory(srcOnly);
         var srcZip = Path.Combine(srcOnly, "Argus-v9.9.9-update.zip");
-        using (var fs = File.Create(srcZip)) fs.Write(new byte[] { 0x50, 0x4B, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, 0, 22);
+        MakeRealZip(srcZip);
         File.WriteAllText(Path.Combine(srcOnly, "RELEASE.txt"),
             "Argus 统一发布包  v9.9.9\n======\n版本特点：\n  · 支持共享文件夹只读热更（update_source）\n======\n",
             System.Text.Encoding.UTF8);
@@ -7613,5 +7630,112 @@ Argus 统一发布包  v{newer}
             }
             try { Directory.Delete(dir, true); } catch { }
         }
+    }
+
+    /// <summary>v3.64.0 全自动更新：空 update_source 落默认共享、双源扫描取最高、
+    /// 半截/零字节包预检跳过、并发闸门。</summary>
+    static void RunAutoUpdateWiringTests(string work)
+    {
+        var root = Path.Combine(work, "autoupd");
+        Directory.CreateDirectory(root);
+        var cfg = AppConfig.Instance;
+        var cur = UpdateChecker.CurrentVersion;
+        var vNew = new Version(cur.Major + 2, 1, 0);
+        var vMid = new Version(cur.Major + 2, 0, 0);
+
+        // ── zip 可用性预检（纯函数）──
+        var good = Path.Combine(root, "good.zip");
+        MakeRealZip(good);
+        Check(UpdateChecker.IsUsableZip(good), "全自动更新: 真实 zip 通过预检");
+        var zero = Path.Combine(root, "zero.zip");
+        File.WriteAllBytes(zero, Array.Empty<byte>());
+        Check(!UpdateChecker.IsUsableZip(zero), "全自动更新: 零字节包被预检拦下（拷贝半截场景）");
+        var fake = Path.Combine(root, "fake.zip");
+        File.WriteAllBytes(fake, new byte[] { 0x50, 0x4B, 0x05, 0x06 });
+        Check(!UpdateChecker.IsUsableZip(fake), "全自动更新: 只有 4 个 PK 字节的假包被预检拦下");
+        Check(!UpdateChecker.IsUsableZip(Path.Combine(root, "不存在.zip")), "全自动更新: 不存在的路径安全返回 false");
+        var emptyZip = Path.Combine(root, "empty.zip");
+        using (var fs = new FileStream(emptyZip, FileMode.Create))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create)) { }
+        Check(!UpdateChecker.IsUsableZip(emptyZip), "全自动更新: 无条目的空 zip 被拦下");
+
+        // ── 并发闸门 ──
+        Check(UpdateChecker.TryBeginScan(), "全自动更新: 闸门首轮放行");
+        Check(!UpdateChecker.TryBeginScan(), "全自动更新: 一轮未完第二轮拒入");
+        UpdateChecker.EndScan();
+        Check(UpdateChecker.TryBeginScan(), "全自动更新: 结束后闸门重新放行");
+        UpdateChecker.EndScan();
+
+        // ── 空 update_source 落默认共享 + 双源扫描 ──
+        var shareDir = Path.Combine(root, "share");
+        var localDir = Path.Combine(root, "local");
+        Directory.CreateDirectory(shareDir);
+        Directory.CreateDirectory(localDir);
+        var savedProvider = UpdateChecker.DefaultShareSourceProvider;
+        var savedSource = cfg.UpdateSource;
+        var savedDir = cfg.UpdateDir;
+        try
+        {
+            UpdateChecker.DefaultShareSourceProvider = () => shareDir;
+            cfg.UpdateSource = "";
+            cfg.UpdateDir = localDir;
+
+            var dirs = UpdateChecker.ResolveScanDirs();
+            Check(dirs.Count == 2
+                && string.Equals(dirs[0].TrimEnd('\\'), shareDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)
+                && string.Equals(dirs[1].TrimEnd('\\'), localDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase),
+                $"全自动更新: 空 update_source 扫描 [默认共享, 本机]（实得 {string.Join(" | ", dirs)}）");
+            Check(string.Equals(UpdateChecker.ResolveScanDir().TrimEnd('\\'), shareDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase),
+                "全自动更新: 主源 = 默认共享");
+
+            // 双源取最高：本地 vMid、共享 vNew → 共享赢
+            var dbw = new Database(Path.Combine(root, "w.db"), setAsCurrent: false);
+            MakeRealZip(Path.Combine(localDir, $"Argus-v{vMid}-update.zip"));
+            MakeRealZip(Path.Combine(shareDir, $"Argus-v{vNew}-update.zip"));
+            var hit = UpdateChecker.Scan(null, dbw);
+            Check(hit != null && hit.Version == vNew
+                && string.Equals(Path.GetDirectoryName(hit.ZipPath)!.TrimEnd('\\'), shareDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase),
+                $"全自动更新: 双源扫描取最高版本且路径来自共享（实得 {hit?.Version}）");
+
+            // 共享没有包 → 本地兜底（U 盘拷贝场景）
+            File.Delete(Path.Combine(shareDir, $"Argus-v{vNew}-update.zip"));
+            var hit2 = UpdateChecker.Scan(null, dbw);
+            Check(hit2 != null && hit2.Version == vMid
+                && string.Equals(Path.GetDirectoryName(hit2.ZipPath)!.TrimEnd('\\'), localDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase),
+                "全自动更新: 共享无包时本机 update_dir 兜底");
+
+            // 半截包当没看见：共享里放个坏 zip（更新版本），本地好包照样赢
+            File.WriteAllBytes(Path.Combine(shareDir, $"Argus-v{vNew}-update.zip"), new byte[] { 1, 2, 3 });
+            var hit3 = UpdateChecker.Scan(null, dbw);
+            Check(hit3 != null && hit3.Version == vMid,
+                "全自动更新: 共享半截包被跳过，不挡本地好包也不进暂存");
+            File.Delete(Path.Combine(shareDir, $"Argus-v{vNew}-update.zip"));
+
+            // 显式配置优先于默认共享
+            var explicitDir = Path.Combine(root, "explicit");
+            Directory.CreateDirectory(explicitDir);
+            cfg.UpdateSource = explicitDir;
+            var dirsX = UpdateChecker.ResolveScanDirs();
+            Check(string.Equals(dirsX[0].TrimEnd('\\'), explicitDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase),
+                "全自动更新: 显式 update_source 优先于默认共享");
+
+            // 显式目录参数只扫自己（老接口语义不变）
+            var dirsE = UpdateChecker.ResolveScanDirs(localDir);
+            Check(dirsE.Count == 1 && string.Equals(dirsE[0].TrimEnd('\\'), localDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase),
+                "全自动更新: 显式目录参数只扫该目录");
+
+            // RELEASE.txt 主源缺失时读本机那份
+            File.WriteAllText(Path.Combine(localDir, "RELEASE.txt"),
+                "Argus 统一发布包  v9.9.9\n======\n版本特点：\n  · 本机发布说明行\n======\n", System.Text.Encoding.UTF8);
+            var notes = UpdateChecker.GetReleaseNotes(new Version(9, 9, 9));
+            Check(notes.Contains("本机发布说明行"), "全自动更新: 主源无 RELEASE.txt 时读本机那份");
+        }
+        finally
+        {
+            UpdateChecker.DefaultShareSourceProvider = savedProvider;
+            cfg.UpdateSource = savedSource;
+            cfg.UpdateDir = savedDir;
+        }
+        try { Directory.Delete(root, true); } catch { }
     }
 }
