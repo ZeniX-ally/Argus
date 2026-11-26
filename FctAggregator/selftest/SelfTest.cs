@@ -1,4 +1,5 @@
 using FctAggregator;
+using FctAggregator.UpdaterCore;
 using Microsoft.Data.Sqlite;
 using System.IO.Compression;
 using System.Net;
@@ -1332,6 +1333,9 @@ class SelfTest
 
         Console.WriteLine("\n【v3.60.0 工业风界面】导航 / 主视觉 / 隐藏页签 / 字体回退");
         RunIndustrialUiTests();
+
+        Console.WriteLine("\n【v3.62.0 独立更新器】扫包 / 找安装 / lnk / 部署 / 回滚");
+        RunUpdaterCoreTests(work);
 
         Console.WriteLine(_fail == 0 ? "\n==== 全部通过 ====" : $"\n==== {_fail} 项失败 ====");
         return _fail == 0 ? 0 : 1;
@@ -6999,5 +7003,195 @@ Argus 统一发布包  v{newer}
             card.Bind(new DeviceInfo { Name = "Power_HMP4040", Port = "COM10", Type = "com", Online = false });
             Check(paintsOk(card), "设备卡: 两行式（72px 行高）离屏绘制无异常");
         }
+    }
+
+    // ============ v3.62.0 独立更新器：扫包 / 找安装 / lnk / 端到端部署与回滚 ============
+    static void RunUpdaterCoreTests(string work)
+    {
+        var root = Path.Combine(work, "updcore");
+        Directory.CreateDirectory(root);
+
+        // ── 版本解析 ──
+        Check(UpdaterScan.ParseZipVersion("Argus-v3.61.0-update.zip")?.ToString() == "3.61.0.0", "更新器: v3.61.0-update 解析为 3.61.0.0");
+        Check(UpdaterScan.ParseZipVersion("Argus-v3.61.0.zip")?.ToString() == "3.61.0.0", "更新器: v3.61.0 完整包解析");
+        Check(UpdaterScan.ParseZipVersion("Argus v3.5.zip")?.ToString() == "3.5.0.0", "更新器: 两段版本补齐为 3.5.0.0（可比较）");
+        Check(UpdaterScan.ParseZipVersion("Argus-v9.9.9.1-update.zip")?.ToString() == "9.9.9.1", "更新器: 四段版本解析");
+        Check(UpdaterScan.ParseZipVersion("not-a-package.zip") == null, "更新器: 非 Argus 包返回 null");
+        Check(UpdaterScan.ParseZipVersion("Argus-v3.61.0-update.zipx") == null, "更新器: 非 zip 后缀返回 null");
+        Check(UpdaterScan.ParseZipVersion("other-v3.61.0.zip") == null, "更新器: 别家的 zip 不误会成 Argus 包");
+
+        // ── 扫包排序与排除规则 ──
+        var share = Path.Combine(root, "share");
+        Directory.CreateDirectory(share);
+        foreach (var n in new[] { "Argus-v3.50.0-update.zip", "Argus-v3.61.0.zip", "random.zip" })
+            File.WriteAllBytes(Path.Combine(share, n), new byte[] { 1, 2, 3 });
+        File.WriteAllBytes(Path.Combine(share, "Argus-v3.61.0-update.zip"), new byte[] { 4, 5, 6 });
+        File.WriteAllBytes(Path.Combine(share, "Argus-v0.0.1-update.zip"), Array.Empty<byte>()); // 零字节=半截拷贝，必须跳过
+        var backupCopy = Path.Combine(share, "_backup_20260101_000000");
+        Directory.CreateDirectory(backupCopy);
+        File.WriteAllBytes(Path.Combine(backupCopy, "Argus-v99.99.99-update.zip"), new byte[] { 7 });
+        var stagingCopy = Path.Combine(share, "staging", "9.9.9");
+        Directory.CreateDirectory(stagingCopy);
+        File.WriteAllBytes(Path.Combine(stagingCopy, "Argus-v88.8.8-update.zip"), new byte[] { 8 });
+
+        var scanned = UpdaterScan.ScanPackages(share);
+        Check(scanned.Count == 3, $"更新器: 扫包数 = 3（跳过非包/零字节/staging/_backup_，实得 {scanned.Count}）");
+        Check(scanned[0].Version.ToString() == "3.61.0.0" && scanned[0].IsUpdateZip, "更新器: 最新版本且同版本 update 包排最前");
+        Check(scanned[1].Version.ToString() == "3.61.0.0" && !scanned[1].IsUpdateZip, "更新器: 同版本完整包排在 update 包之后");
+        Check(scanned[2].Version.ToString() == "3.50.0.0", "更新器: 老版本排最后");
+        Check(UpdaterScan.ScanPackages(Path.Combine(root, "不存在")).Count == 0, "更新器: 目录不存在返回空列表不抛异常");
+        Check(UpdaterScan.IsInternalWorkPath(@"x\staging\3.61\a.zip") && UpdaterScan.IsInternalWorkPath(@"x\_backup_1\a.zip")
+            && UpdaterScan.IsInternalWorkPath(@"x\backup\a.zip") && !UpdaterScan.IsInternalWorkPath(@"x\release\a.zip"),
+            "更新器: staging/backup/_backup_ 识别正确");
+
+        // ── PickNewest 门槛 ──
+        var floor = new Version(3, 61, 0, 0);
+        Check(UpdaterScan.PickNewest(scanned, floor) == null, "更新器: 门槛同版本不算更新（等于不升级）");
+        Check(UpdaterScan.PickNewest(scanned, new Version(3, 50, 0, 0))?.Version.ToString() == "3.61.0.0", "更新器: 门槛以下挑最新");
+        Check(UpdaterScan.PickNewest(scanned)?.IsUpdateZip == true, "更新器: 无门槛挑到 update 包");
+
+        // ── 目录规范化 / 安装识别 ──
+        Check(UpdaterScan.SameDir(@"D:\Argus\", @"d:\argus"), "更新器: SameDir 忽略大小写与尾斜杠");
+        Check(!UpdaterScan.SameDir(@"D:\Argus", @"D:\Argus2"), "更新器: SameDir 不吞前缀相邻目录");
+        Check(UpdaterScan.IsUpdateZipName("Argus-v3.61.0-update.zip") && !UpdaterScan.IsUpdateZipName("Argus-v3.61.0.zip"),
+            "更新器: update 包名识别");
+
+        var site = Path.Combine(root, "site");
+        Directory.CreateDirectory(site);
+        Check(!UpdaterScan.LooksLikeInstall(site), "更新器: 空目录不算安装位置");
+        File.WriteAllText(Path.Combine(site, "Argus.exe"), "old");
+        Check(!UpdaterScan.LooksLikeInstall(site), "更新器: 只有 exe 没有 config/data 也不算");
+        File.WriteAllText(Path.Combine(site, "config.json"), "{}");
+        Check(UpdaterScan.LooksLikeInstall(site), "更新器: exe + config.json 算安装位置");
+
+        // ── lnk 解析（真实 COM 生成文件）──
+        var lnkPath = Path.Combine(root, "autotest.lnk");
+        try
+        {
+            var esc = root.Replace("'", "''").Replace("\\", "\\\\");
+            var ps = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "powershell",
+                Arguments = "-NoProfile -Command \"$w = New-Object -ComObject WScript.Shell; $l = $w.CreateShortcut('" + lnkPath.Replace("\\", "\\\\").Replace("'", "''") + "'); $l.TargetPath = 'D:\\\\FTS\\\\Argus\\\\Argus.exe'; $l.Save()\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+            };
+            using var proc = System.Diagnostics.Process.Start(ps);
+            proc?.WaitForExit(10000);
+        }
+        catch { }
+        if (File.Exists(lnkPath))
+        {
+            var t = UpdaterScan.ResolveLnkTarget(lnkPath);
+            Check(t != null && t.EndsWith("Argus.exe", StringComparison.OrdinalIgnoreCase) && t.IndexOf("Argus", StringComparison.OrdinalIgnoreCase) >= 0,
+                $"更新器: 真实 lnk 解析出目标（实得 {t ?? "null"}）");
+        }
+        else Check(true, "更新器: lnk 夹具创建失败，跳过 lnk 解析断言（powershell COM 不可用环境）");
+        Check(UpdaterScan.ResolveLnkTarget(Path.Combine(root, "不存在.lnk")) == null, "更新器: 不存在的 lnk 返回 null 不抛异常");
+
+        // ── 版本等价 ──
+        Check(DeployEngine.VersionEquals("3.61.0", "3.61.0.0"), "更新器: 三段与四段版本视为相等");
+        Check(DeployEngine.VersionEquals("3.61.0.0", "3.61.0.0"), "更新器: 同版本相等");
+        Check(!DeployEngine.VersionEquals("3.61.0", "3.61.1.0"), "更新器: 不同版本不相等");
+
+        // ── 端到端部署 + 回滚 ──
+        var e2e = Path.Combine(root, "e2e");
+        var pkgStage = Path.Combine(e2e, "pkgstage");
+        var targetSite = Path.Combine(e2e, "site");
+        Directory.CreateDirectory(pkgStage);
+        Directory.CreateDirectory(Path.Combine(targetSite, "data"));
+        File.WriteAllText(Path.Combine(pkgStage, "Argus.exe"), "NEW-EXE");
+        File.WriteAllText(Path.Combine(pkgStage, "Argus.dll"), "NEW-DLL");
+        File.WriteAllText(Path.Combine(pkgStage, "config.json"), "{\"station_id\":\"\",\"webhook_url\":\"\",\"auto_update\":true}");
+        File.WriteAllText(Path.Combine(targetSite, "Argus.exe"), "OLD-EXE");
+        File.WriteAllText(Path.Combine(targetSite, "config.json"),
+            "{\"station_id\":\"PEU-03\",\"webhook_url\":\"https://KEEP-ME\",\"agg_token\":\"DROP-ME\",\"auto_update\":false}");
+        File.WriteAllText(Path.Combine(targetSite, "FCT-Aggregator.exe"), "LEGACY");
+        File.WriteAllText(Path.Combine(targetSite, "data", "fct.db"), "FAKE-DB");
+        var zipPath = Path.Combine(e2e, "Argus-v9.9.9-update.zip");
+        ZipFile.CreateFromDirectory(pkgStage, zipPath);
+
+        var fakeStartup = Path.Combine(e2e, "startup");
+        Directory.CreateDirectory(fakeStartup);
+        var legacyLnk = Path.Combine(fakeStartup, "FCT-Aggregator.lnk");
+        try
+        {
+            var ps2 = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "powershell",
+                Arguments = "-NoProfile -Command \"$w = New-Object -ComObject WScript.Shell; $l = $w.CreateShortcut('" + legacyLnk.Replace("\\", "\\\\").Replace("'", "''") + "'); $l.TargetPath = '" + targetSite.Replace("\\", "\\\\") + "\\\\FCT-Aggregator.exe'; $l.Save()\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+            };
+            using var proc2 = System.Diagnostics.Process.Start(ps2);
+            proc2?.WaitForExit(10000);
+        }
+        catch { }
+
+        var savedProvider = DeployEngine.StartupDirsProvider;
+        DeployEngine.StartupDirsProvider = () => new[] { fakeStartup };
+        try
+        {
+            var engine = new DeployEngine();
+            var res = engine.Deploy(new DeployEngine.Options
+            {
+                ZipPath = zipPath,
+                TargetDir = targetSite,
+                NoStart = true,
+            });
+            Check(res.Success, "更新器: 端到端部署成功");
+            Check(File.ReadAllText(Path.Combine(targetSite, "Argus.exe")) == "NEW-EXE", "更新器: 部署后 exe 已换新");
+            Check(!File.Exists(Path.Combine(targetSite, "FCT-Aggregator.exe")), "更新器: 旧时代 FCT-Aggregator.exe 已清理");
+            Check(File.ReadAllText(Path.Combine(targetSite, "data", "fct.db")) == "FAKE-DB", "更新器: 数据库未被触碰");
+            var merged = File.ReadAllText(Path.Combine(targetSite, "config.json"));
+            Check(merged.Contains("KEEP-ME"), "更新器: config 合并保留现场 webhook");
+            Check(!merged.Contains("DROP-ME"), "更新器: config 合并丢弃聚合遗留键");
+            Check(merged.Contains("PEU-03"), "更新器: config 合并保留现场 station_id");
+            Check(merged.Contains("auto_update"), "更新器: config 合并带模板键");
+            Check(Directory.Exists(res.BackupDir) && File.Exists(Path.Combine(res.BackupDir, "restore-manifest.txt")),
+                "更新器: 备份目录与 manifest 已生成");
+            if (File.Exists(legacyLnk))
+                Check(!File.Exists(legacyLnk), "更新器: 旧自启快捷方式已清理（注入的假自启目录）");
+            else
+                Check(true, "更新器: lnk 夹具未生成，跳过自启清理断言");
+            Check(File.Exists(Path.Combine(res.BackupDir, "data", "fct.db")), "更新器: 数据库已备份");
+
+            // 回滚
+            var engine2 = new DeployEngine();
+            var rr = engine2.Rollback(res.BackupDir);
+            Check(rr.Success, "更新器: 回滚执行成功");
+            Check(File.ReadAllText(Path.Combine(targetSite, "Argus.exe")) == "OLD-EXE", "更新器: 回滚后 exe 恢复旧版");
+            Check(File.ReadAllText(Path.Combine(targetSite, "config.json")).Contains("DROP-ME"), "更新器: 回滚后 config 恢复原样");
+            Check(File.Exists(Path.Combine(targetSite, "FCT-Aggregator.exe")), "更新器: 回滚后旧程序恢复");
+
+            // 演练模式不动文件
+            File.WriteAllText(Path.Combine(targetSite, "Argus.exe"), "BEFORE-DRYRUN");
+            var engine3 = new DeployEngine();
+            var dr = engine3.Deploy(new DeployEngine.Options { ZipPath = zipPath, TargetDir = targetSite, NoStart = true, DryRun = true });
+            Check(dr.Success && File.ReadAllText(Path.Combine(targetSite, "Argus.exe")) == "BEFORE-DRYRUN",
+                "更新器: 演练模式不动任何文件");
+
+            // 坏包必须被拒
+            var badStage = Path.Combine(e2e, "badpkg");
+            Directory.CreateDirectory(Path.Combine(badStage, "data"));
+            File.WriteAllText(Path.Combine(badStage, "data", "evil.db"), "EVIL");
+            File.WriteAllText(Path.Combine(badStage, "Argus.exe"), "x");
+            var badZip = Path.Combine(e2e, "Argus-v9.9.10-update.zip");
+            ZipFile.CreateFromDirectory(badStage, badZip);
+            var engine4 = new DeployEngine();
+            var br = engine4.Deploy(new DeployEngine.Options { ZipPath = badZip, TargetDir = targetSite, NoStart = true, DryRun = true });
+            Check(!br.Success, "更新器: 含 data\\ 的包被硬拒（部署中止）");
+        }
+        finally
+        {
+            DeployEngine.StartupDirsProvider = savedProvider;
+        }
+
+        // ── 合并行为单测（纯函数）──
+        var m2 = DeployEngine.MergeConfigForTest("{\"a\":1,\"webhook_url\":\"\"}", "{\"a\":99,\"auto_start\":true,\"agg_x\":1}");
+        Check(m2.Contains("\"a\": 99") || m2.Contains("\"a\":99"), "更新器: 合并保留现场同键值");
+        Check(m2.Contains("auto_start") && !m2.Contains("agg_x"), "更新器: 合并留 auto_start、弃 agg_*");
     }
 }

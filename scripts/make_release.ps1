@@ -58,6 +58,16 @@ foreach ($zip in $candidates) {
     Ok "归档: $name  ($([math]::Round((Get-Item $zip).Length/1KB)) KB)"
 }
 
+# v3.62.0：独立更新器单独落盘一份——发版时把 Releases\vX\ 整个目录拷到共享，
+# 机台直接跑里面的 ArgusUpdater.exe 即可一步升级到本包
+$updaterLoose = Join-Path $mainBuild 'ArgusUpdater.exe'
+if (Test-Path $updaterLoose) {
+    Copy-Item $updaterLoose (Join-Path $outDir 'ArgusUpdater.exe') -Force
+    Ok "归档: ArgusUpdater.exe（独立更新器，机台取用入口）"
+} else {
+    Write-Host "  [WARN] 未找到 ArgusUpdater.exe（打包器发布失败？）" -ForegroundColor Yellow
+}
+
 Head "4. 纯净性校验（不污染现有部署数据）"
 foreach ($zip in $archived) {
     $stage = Join-Path $env:TEMP ("rel_check_" + [guid]::NewGuid().ToString('N').Substring(0,8))
@@ -98,8 +108,9 @@ foreach ($zip in $archived) {
 [void]$sb.AppendLine("          config.json 为模板（webhook 置空），部署时不影响机台现有数据。")
 [void]$sb.AppendLine("")
 [void]$sb.AppendLine("部署方式：")
-[void]$sb.AppendLine("  主程序更新：Argus.exe upgrade（图形化升级向导）选本更新包一键部署；")
-[void]$sb.AppendLine("              或命令行 deploy_update.ps1 -Execute（脚本已随包自带，data/logs 不受影响）。")
+[void]$sb.AppendLine("  主程序更新：ArgusUpdater.exe（v3.62.0 起随包附带+独立落盘）——双击图形向导或")
+[void]$sb.AppendLine("              ArgusUpdater.exe --run --yes 无人值守；任意老版本一步升到本包。")
+[void]$sb.AppendLine("              兼容入口：Argus.exe upgrade（图形化升级向导）/ deploy_update.ps1 -Execute。")
 [void]$sb.AppendLine("  分发器：    已独立仓库 e:/FctDistributor（FCT-Distributor v1.9.2），用其自带 make_package.ps1 单独发版。")
 $manifestPath = Join-Path $outDir 'RELEASE.txt'
 $sb.ToString() | Set-Content $manifestPath -Encoding UTF8

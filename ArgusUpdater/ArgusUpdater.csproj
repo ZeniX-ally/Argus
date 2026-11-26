@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>ArgusUpdater</AssemblyName>
+    <RootNamespace>ArgusUpdater</RootNamespace>
+    <StartupObject>ArgusUpdater.Program</StartupObject>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>..\FctAggregator\app_icon.ico</ApplicationIcon>
+    <!-- 版本号随主程序走（发版脚本同步）；更新器自身版本只用于窗口标题 -->
+    <Version>3.62.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 引用主工程：Theme/AppForm/UpdateChecker.MergeConfigJson 单一源码复用，
+         modules/UpdaterCore 也随主工程一起编译进来（更新器不重复编译，避免类型冲突） -->
+    <ProjectReference Include="..\FctAggregator\FctAggregator.csproj" />
+  </ItemGroup>
+
+</Project>

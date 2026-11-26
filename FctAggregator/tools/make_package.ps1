@@ -5,6 +5,24 @@ $ver  = [regex]::Match((Get-Content (Join-Path $root 'FctAggregator.csproj') -Ra
 if (-not $ver) { throw 'FctAggregator.csproj 里找不到 <Version>' }
 $out  = Join-Path $root 'bin\Release\net8.0-windows'
 
+# v3.62.0：独立更新器 ArgusUpdater.exe 随包附带（单文件发布产物）+ 在 zip 旁边单独落盘一份，
+# 机台可从共享目录直接取用（任意老版本一步升到最新包，不再需要 powershell 脚本手动部署）。
+# dotnet 不一定在用户 PATH（2026-11 实测：SDK 装了但 PATH 没有）——先按命令找，再回落 Program Files。
+$dotnetExe = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
+if (-not $dotnetExe) { $dotnetExe = Join-Path ${env:ProgramFiles} 'dotnet\dotnet.exe' }
+if (-not (Test-Path $dotnetExe)) { throw "找不到 dotnet（PATH 与 $dotnetExe 都没有）" }
+$repoRoot = (Resolve-Path "$root\..").Path
+$updaterPublish = Join-Path $repoRoot 'ArgusUpdater\bin\Release\net8.0-windows\win-x64\publish'
+$updaterExe = Join-Path $updaterPublish 'ArgusUpdater.exe'
+Write-Host '[--] 发布独立更新器 ArgusUpdater（单文件、框架依赖）'
+& $dotnetExe publish (Join-Path $repoRoot 'ArgusUpdater\ArgusUpdater.csproj') `
+    -c Release -r win-x64 --self-contained false `
+    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'ArgusUpdater 发布失败' }
+if (-not (Test-Path $updaterExe)) { throw "发布产物缺失: $updaterExe" }
+Copy-Item $updaterExe $out -Force
+Write-Host "[OK] ArgusUpdater.exe 已发布（$([math]::Round((Get-Item $updaterExe).Length/1KB)) KB）"
+
 $progFiles = @(
     'Argus.exe',
     'Argus.dll',
@@ -16,7 +34,8 @@ $progFiles = @(
     'SQLitePCLRaw.core.dll',
     'SQLitePCLRaw.provider.e_sqlite3.dll',
     'System.IO.Ports.dll',
-    'TDMSReader.dll'
+    'TDMSReader.dll',
+    'ArgusUpdater.exe'
 )
 $rootFiles = @('启动.bat', 'app_icon.ico')
 $docs = @('版本更新说明.md', '更新日志.md')
