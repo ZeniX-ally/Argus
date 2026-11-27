@@ -15,7 +15,7 @@ namespace FctFailRanker;
 public class XmlViewerForm : AppForm
 {
     private const string IgnoredHint = "不计入不良";
-    private static readonly string[] IgnoredFailSteps = { "Get Unit Information", "UUT Status Err" };
+    // IgnoredFailSteps 单一来源已收敛至 FctAggregator.FailedTestExtractor（阶段3C 共享内核）
     /// <summary>「只看失败附近」时每个失败项前后各保留几行。</summary>
     public const int NearRows = 2;
 
@@ -578,9 +578,11 @@ public class XmlViewerForm : AppForm
         catch (Exception ex) { MessageBox.Show("打开失败: " + ex.Message); }
     }
 
+    // UI 显示层标注（「不计入不良」）：沿用 OrdinalIgnoreCase 不敏感匹配——比解析口径宽松是为了
+    // 让历史已入库的小写变体也能被正确标识，不影响采集/统计口径本身。
     private static bool IsIgnored(string name)
     {
-        foreach (var ig in IgnoredFailSteps)
+        foreach (var ig in FctAggregator.FailedTestExtractor.IgnoredFailSteps)
             if (name.Contains(ig, StringComparison.OrdinalIgnoreCase)) return true;
         return false;
     }

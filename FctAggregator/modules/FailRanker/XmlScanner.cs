@@ -42,18 +42,9 @@ public class XmlRecord
 
 public static class XmlScanner
 {
-    private static readonly string[] IgnoredFailSteps =
-    {
-        "Get Unit Information",
-        "UUT Status Err",
-    };
-
-    private static bool IsIgnoredFailStep(string name)
-    {
-        foreach (var ig in IgnoredFailSteps)
-            if (name.Contains(ig, StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
-    }
+    // IgnoredFailSteps 单一来源已收敛至 FctAggregator.FailedTestExtractor（阶段3C 共享内核）。
+    // 行为微变：原忽略匹配为 Contains OrdinalIgnoreCase（不敏感），现对齐权威 Contains 大小写敏感。
+    // TestStand 实际产出该步骤名大小写固定，现场风险低。
 
     private static readonly Regex ModelRe = new(@"^E\d{7}$", RegexOptions.Compiled);
     private static bool IsValidModel(string name) => ModelRe.IsMatch(name);
@@ -206,17 +197,20 @@ public static class XmlScanner
                                 rec.Sn = reader.GetAttribute("ID") ?? "";
                             break;
                         case "TEST":
-                            if (reader.GetAttribute("STATUS") == "Failed")
+                            // 阶段3C：判定/过滤走共享内核（权威 Contains 大小写敏感），建项字段类型不同仍本地完成
+                            var built = FctAggregator.FailedTestExtractor.TryBuild(
+                                reader.GetAttribute("STATUS"), reader.GetAttribute("NAME"),
+                                reader.GetAttribute("VALUE"), reader.GetAttribute("HILIM"),
+                                reader.GetAttribute("LOLIM"), reader.GetAttribute("UNIT"), null);
+                            if (built != null)
                             {
-                                var name = reader.GetAttribute("NAME") ?? "";
-                                if (IsIgnoredFailStep(name)) break;
                                 rec.FailItems.Add(new FailItem
                                 {
-                                    Name = name,
-                                    Value = reader.GetAttribute("VALUE") ?? "",
-                                    Lolim = reader.GetAttribute("LOLIM") ?? "",
-                                    Hilim = reader.GetAttribute("HILIM") ?? "",
-                                    Unit = reader.GetAttribute("UNIT") ?? "",
+                                    Name = built.Name,
+                                    Value = built.Value,
+                                    Lolim = built.Lolim,
+                                    Hilim = built.Hilim,
+                                    Unit = built.Unit,
                                 });
                             }
                             break;
