@@ -417,6 +417,13 @@ public sealed partial class Database
                 cmdV.ExecuteNonQuery();
             }
 
+            // v3.66.2：fct_program_backups 也并入 Init 幂等建表链（原每次读写前懒建，冗余）
+            using (var cmdFpb = conn.CreateCommand())
+            {
+                cmdFpb.CommandText = FctProgramBackupsDdl;
+                cmdFpb.ExecuteNonQuery();
+            }
+
             // 审计 M13：归因统计四条查询以 substr(...) 过滤，非 sargable 全表扫描×4（维护窗口拉长）——
             // 补虚拟生成列 batch_ts_date + 索引（幂等；虚拟列不回填历史，老库零成本升级）。
             // 幂等用 try/catch 吞 duplicate（pragma_table_info 表值函数在重复 Init 场景下判定不稳，实测会误报 0）

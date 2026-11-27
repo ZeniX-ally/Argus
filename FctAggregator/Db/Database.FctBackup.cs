@@ -4,34 +4,30 @@ namespace FctAggregator;
 
 public sealed partial class Database
 {
-    private void EnsureFctProgramBackupTable(SqliteConnection conn)
-    {
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"
-            CREATE TABLE IF NOT EXISTS fct_program_backups (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                created_at TEXT NOT NULL,
-                zip_path TEXT NOT NULL,
-                source_root TEXT,
-                zip_bytes INTEGER NOT NULL DEFAULT 0,
-                file_count INTEGER NOT NULL DEFAULT 0,
-                zip_sha256 TEXT,
-                station_id TEXT,
-                trigger TEXT,
-                status TEXT NOT NULL DEFAULT 'ok',
-                note TEXT,
-                zip_exists INTEGER NOT NULL DEFAULT 1
-            );
-            CREATE INDEX IF NOT EXISTS idx_fpb_created ON fct_program_backups(created_at);
-            CREATE INDEX IF NOT EXISTS idx_fpb_status ON fct_program_backups(status);
-        ";
-        cmd.ExecuteNonQuery();
-    }
+    // v3.66.2：原 EnsureFctProgramBackupTable 每次读写前懒建表（幂等但冗余）。
+    // DDL 统一搬到 Init() 幂等建表链（与 VerdictsDdl 同款），这里只保留常量。
+    private const string FctProgramBackupsDdl = @"
+        CREATE TABLE IF NOT EXISTS fct_program_backups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            zip_path TEXT NOT NULL,
+            source_root TEXT,
+            zip_bytes INTEGER NOT NULL DEFAULT 0,
+            file_count INTEGER NOT NULL DEFAULT 0,
+            zip_sha256 TEXT,
+            station_id TEXT,
+            trigger TEXT,
+            status TEXT NOT NULL DEFAULT 'ok',
+            note TEXT,
+            zip_exists INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE INDEX IF NOT EXISTS idx_fpb_created ON fct_program_backups(created_at);
+        CREATE INDEX IF NOT EXISTS idx_fpb_status ON fct_program_backups(status);
+    ";
 
     public long InsertFctProgramBackup(FctProgramBackupRecord r)
     {
         using var conn = Open();
-        EnsureFctProgramBackupTable(conn);
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
             INSERT INTO fct_program_backups
@@ -59,7 +55,6 @@ public sealed partial class Database
     {
         var list = new List<FctProgramBackupRecord>();
         using var conn = Open();
-        EnsureFctProgramBackupTable(conn);
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
             SELECT id, created_at, zip_path, COALESCE(source_root,''), zip_bytes, file_count,
@@ -93,7 +88,6 @@ public sealed partial class Database
     public FctProgramBackupRecord? GetLatestFctProgramBackupOk()
     {
         using var conn = Open();
-        EnsureFctProgramBackupTable(conn);
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
             SELECT id, created_at, zip_path, COALESCE(source_root,''), zip_bytes, file_count,
