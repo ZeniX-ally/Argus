@@ -4693,6 +4693,79 @@ Argus 统一发布包  v{newer}
                 "热升级合并：模板已无的聚合遗留键不从现场带回");
         }
 
+        // 阶段3A：config 合并写收敛——特性驱动 Save + ConfigMerge 共享底层 + 键名快照防回流
+        {
+            // 1) AppConfig 的 [JsonPropertyName] 键集合必须 == config.example.json 键集合 − {auto_start, fts}
+            //    （auto_start/fts 不是 AppConfig 属性，靠保未知键语义透传）。新增配置键不进模板 = 升级丢键，在此拦截。
+            var examplePath = FindUp("config.example.json");
+            Check(examplePath.Length > 0, "阶段3A：能找到 config.example.json（键名快照比对源）");
+            if (examplePath.Length > 0)
+            {
+                using var exDoc = JsonDocument.Parse(File.ReadAllText(examplePath));
+                var exampleKeys = exDoc.RootElement.EnumerateObject().Select(p => p.Name)
+                    .Where(n => n != "auto_start" && n != "fts")
+                    .OrderBy(n => n, StringComparer.Ordinal).ToList();
+                var attrKeys = typeof(AppConfig)
+                    .GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+                    .Select(p => p.GetCustomAttributes(typeof(System.Text.Json.Serialization.JsonPropertyNameAttribute), false)
+                        .Cast<System.Text.Json.Serialization.JsonPropertyNameAttribute>().FirstOrDefault()?.Name)
+                    .Where(n => n != null).Select(n => n!)
+                    .OrderBy(n => n, StringComparer.Ordinal).ToList();
+                Check(attrKeys.SequenceEqual(exampleKeys),
+                    $"阶段3A 键名快照：AppConfig 特性键集合 == example 键集−auto_start/fts（特性 {attrKeys.Count} 键 / 模板侧 {exampleKeys.Count} 键" +
+                    (attrKeys.SequenceEqual(exampleKeys) ? "" :
+                        $"；特性独有: {string.Join(",", attrKeys.Except(exampleKeys))} 模板独有: {string.Join(",", exampleKeys.Except(attrKeys))}）"));
+                Check(attrKeys.Count == 74, $"阶段3A 键数快照：74 个特性键（实得 {attrKeys.Count}）");
+                // 2) 非机械蛇形拼写快照：failitem 不拆，机械转换会改键名导致现场配置静默复位
+                Check(attrKeys.Contains("analyze_failitem_retention_days") && !attrKeys.Contains("analyze_fail_item_retention_days"),
+                    "阶段3A 键名拼写：analyze_failitem_retention_days（failitem 不拆蛇形）");
+
+                // 3) 特性驱动序列化输出键集合 == 特性声明键集合（Save 写出的就是声明的，无 third-place 手写同步）
+                var cfg = new AppConfig();
+                var node = System.Text.Json.JsonSerializer.SerializeToNode(cfg) as System.Text.Json.Nodes.JsonObject;
+                var serKeys = node!.Select(kv => kv.Key).OrderBy(n => n, StringComparer.Ordinal).ToList();
+                Check(serKeys.SequenceEqual(attrKeys),
+                    "阶段3A 特性驱动：SerializeToNode 输出键集合与 [JsonPropertyName] 声明完全一致");
+            }
+
+            // 4) MergeSelfWrite 保未知键：Fetcher 独有键/auto_start/fts 透传，已有键被覆盖
+            {
+                var existing = (System.Text.Json.Nodes.JsonObject)System.Text.Json.Nodes.JsonNode.Parse(
+                    """{"station_id":"OLD","output_dir":"D:/out","pack_files":false,"auto_start":true,"fts":{"hookspool_path":"x"},"unknown_future_key":42}""")!;
+                var mine = (System.Text.Json.Nodes.JsonObject)System.Text.Json.Nodes.JsonNode.Parse(
+                    """{"station_id":"NEW","webhook_url":""}""")!;
+                var merged = ConfigMerge.MergeSelfWrite(existing, mine);
+                Check(merged["station_id"]!.GetValue<string>() == "NEW", "阶段3A MergeSelfWrite：已有键被覆盖");
+                Check(merged["output_dir"]!.GetValue<string>() == "D:/out" && merged["pack_files"]!.GetValue<bool>() == false,
+                    "阶段3A MergeSelfWrite：Fetcher 独有键（output_dir/pack_files）原样保留——v3.2.2 抹键事故不复发");
+                Check(merged["auto_start"]!.GetValue<bool>() == true && merged["fts"] != null,
+                    "阶段3A MergeSelfWrite：auto_start/fts 透传保留");
+                Check(merged["unknown_future_key"]!.GetValue<int>() == 42,
+                    "阶段3A MergeSelfWrite：未知键（未来新增/手写）不丢");
+                Check(existing["station_id"]!.GetValue<string>() == "OLD",
+                    "阶段3A MergeSelfWrite：纯函数不改入参（existing 原样）");
+                // 空串语义：自写侧空串照常写入（现场有意清空不被覆盖回默认）
+                Check(merged["webhook_url"]!.GetValue<string>() == "",
+                    "阶段3A MergeSelfWrite：空串值照常写入不被跳过");
+            }
+
+            // 5) MergeTemplateWithSite 与权威 UpdateChecker.MergeConfigJson 同源同输出
+            {
+                var pkg2 = """{"station_id":"X","auto_update":true,"webhook_url":"https://tpl/default"}""";
+                var site2 = """{"station_id":"FCT9","auto_update":false,"webhook_url":"","auto_start":true,"agg_token":"legacy"}""";
+                var viaNew = ConfigMerge.MergeTemplateWithSite(pkg2, site2);
+                var viaAuth = UpdateChecker.MergeConfigJson(pkg2, site2);
+                Check(viaNew == viaAuth, "阶段3A 模板合并：ConfigMerge.MergeTemplateWithSite 与权威 MergeConfigJson 输出逐字节一致");
+                using var d2 = JsonDocument.Parse(viaNew);
+                Check(d2.RootElement.GetProperty("webhook_url").GetString() == "",
+                    "阶段3A 模板合并：现场有意清空的空串保留（不被模板复活）——ps1 已对齐同语义");
+                Check(d2.RootElement.GetProperty("auto_start").GetBoolean() == true,
+                    "阶段3A 模板合并：auto_start 现场独有键保留");
+                Check(!d2.RootElement.TryGetProperty("agg_token", out _),
+                    "阶段3A 模板合并：agg_* 遗留键丢弃");
+            }
+        }
+
         {
             var map = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(Engine.InFlightPathComparer);
             Check(Engine.TryEnterInFlight(map, @"C:\Results\a.xml", 0), "在途占坑：首次 attempt=0 成功");

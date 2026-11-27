@@ -1,111 +1,117 @@
 using System.Collections.Generic;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace FctAggregator;
 
+// 阶段3A：每个配置属性以 [JsonPropertyName] 显式声明写盘键名（唯一权威来源），
+// Save 由特性驱动序列化 + ConfigMerge.MergeSelfWrite 保未知键合并，消灭 Load/Save/known-keys 三处手写同步。
+// 注意键名非机械蛇形：AnalyzeFailItemRetentionDays → analyze_failitem_retention_days（failitem 不拆）。
+// 改键名 = 现场配置静默复位，selftest 有键名快照断言防回流。
 public class AppConfig
 {
-    public string StationId { get; set; } = "";
-    public string ResultsRoot { get; set; } = @"D:\Results";
-    public string FctIniPath { get; set; } = @"C:\FTS\Apps\PEU\Cfg\FCT.ini";
-    public string WebhookUrl { get; set; } = "";
-    public bool SkipHistoricalScan { get; set; } = false;
-    public string LogLevel { get; set; } = "INFO";
-    public bool DesktopNotify { get; set; } = true;
-    public int NotifyMinIntervalSec { get; set; } = 15;
-    public int TodoScanDays { get; set; } = 30;
+    [JsonPropertyName("station_id")] public string StationId { get; set; } = "";
+    [JsonPropertyName("results_root")] public string ResultsRoot { get; set; } = @"D:\Results";
+    [JsonPropertyName("fct_ini_path")] public string FctIniPath { get; set; } = @"C:\FTS\Apps\PEU\Cfg\FCT.ini";
+    [JsonPropertyName("webhook_url")] public string WebhookUrl { get; set; } = "";
+    [JsonPropertyName("skip_historical_scan")] public bool SkipHistoricalScan { get; set; } = false;
+    [JsonPropertyName("log_level")] public string LogLevel { get; set; } = "INFO";
+    [JsonPropertyName("desktop_notify")] public bool DesktopNotify { get; set; } = true;
+    [JsonPropertyName("notify_min_interval_sec")] public int NotifyMinIntervalSec { get; set; } = 15;
+    [JsonPropertyName("todo_scan_days")] public int TodoScanDays { get; set; } = 30;
     /// <summary>待办自动关闭：未确认待办连续 N 天没有新发 FAIL 自动转「已完成」（复发自动重开，v3.66.0）。
     /// 0 = 关闭自动关闭。范围 0~90。</summary>
-    public int TodoAutoCloseQuietDays { get; set; } = 7;
-    public string FeishuBannerImgKey { get; set; } = "";
+    [JsonPropertyName("todo_auto_close_quiet_days")] public int TodoAutoCloseQuietDays { get; set; } = 7;
+    [JsonPropertyName("feishu_banner_img_key")] public string FeishuBannerImgKey { get; set; } = "";
     /// <summary>按抬头颜色覆盖头图。留空则回退 <see cref="FeishuBannerImgKey"/>。</summary>
-    public string FeishuBannerImgKeyRed { get; set; } = "";
-    public string FeishuBannerImgKeyOrange { get; set; } = "";
-    public string FeishuBannerImgKeyBlue { get; set; } = "";
-    public string FeishuBannerImgKeyGreen { get; set; } = "";
-    public string FeishuBannerImgKeyYellow { get; set; } = "";
+    [JsonPropertyName("feishu_banner_img_key_red")] public string FeishuBannerImgKeyRed { get; set; } = "";
+    [JsonPropertyName("feishu_banner_img_key_orange")] public string FeishuBannerImgKeyOrange { get; set; } = "";
+    [JsonPropertyName("feishu_banner_img_key_blue")] public string FeishuBannerImgKeyBlue { get; set; } = "";
+    [JsonPropertyName("feishu_banner_img_key_green")] public string FeishuBannerImgKeyGreen { get; set; } = "";
+    [JsonPropertyName("feishu_banner_img_key_yellow")] public string FeishuBannerImgKeyYellow { get; set; } = "";
     /// <summary>FAIL 告警合并：窗口内多条 FAIL 合成一张卡（治批量不良刷屏）。关闭则每条立即单独推送。</summary>
-    public bool FeishuFailMergeEnabled { get; set; } = true;
+    [JsonPropertyName("feishu_fail_merge_enabled")] public bool FeishuFailMergeEnabled { get; set; } = true;
     /// <summary>合并窗口（秒）：从第一条 FAIL 入队起算的固定窗口，不因后续入队顺延。范围 10~3600。</summary>
-    public int FeishuFailMergeWindowSec { get; set; } = 60;
+    [JsonPropertyName("feishu_fail_merge_window_sec")] public int FeishuFailMergeWindowSec { get; set; } = 60;
     /// <summary>攒满多少条 FAIL 立即冲刷（不等窗口）。范围 1~200。</summary>
-    public int FeishuFailMergeMax { get; set; } = 20;
+    [JsonPropertyName("feishu_fail_merge_max")] public int FeishuFailMergeMax { get; set; } = 20;
     /// <summary>待办超期未闭环告警（每天最多一张汇总卡）。</summary>
-    public bool FeishuTodoOverdueEnabled { get; set; } = true;
+    [JsonPropertyName("feishu_todo_overdue_enabled")] public bool FeishuTodoOverdueEnabled { get; set; } = true;
     /// <summary>待办超期判定天数（未完成态停留 ≥N 天）。</summary>
-    public int FeishuTodoOverdueDays { get; set; } = 3;
+    [JsonPropertyName("feishu_todo_overdue_days")] public int FeishuTodoOverdueDays { get; set; } = 3;
     /// <summary>待办超期告警的严重度门槛：critical / major / minor（含及以上）。</summary>
-    public string FeishuTodoOverdueMinSeverity { get; set; } = "critical";
-    public bool TodoSpecMerge { get; set; } = true;
-    public string ParsersPath { get; set; } = "parsers.json";
-    public int DbMaintenanceHour { get; set; } = 3;
+    [JsonPropertyName("feishu_todo_overdue_min_severity")] public string FeishuTodoOverdueMinSeverity { get; set; } = "critical";
+    [JsonPropertyName("todo_spec_merge")] public bool TodoSpecMerge { get; set; } = true;
+    [JsonPropertyName("parsers_path")] public string ParsersPath { get; set; } = "parsers.json";
+    [JsonPropertyName("db_maintenance_hour")] public int DbMaintenanceHour { get; set; } = 3;
     /// <summary>自动存储优化（轻量巡检 + 凌晨深度清理/压缩）。</summary>
-    public bool DbStorageAutoOptimize { get; set; } = true;
+    [JsonPropertyName("db_storage_auto_optimize")] public bool DbStorageAutoOptimize { get; set; } = true;
     /// <summary>轻量巡检间隔（小时）：WAL 合并 + 过期日志清理 + 健康评分。</summary>
-    public int DbStorageMonitorHours { get; set; } = 4;
+    [JsonPropertyName("db_storage_monitor_hours")] public int DbStorageMonitorHours { get; set; } = 4;
     /// <summary>库文件超过该大小（MB）或空洞率高时触发 VACUUM。</summary>
-    public int DbVacuumThresholdMb { get; set; } = 500;
+    [JsonPropertyName("db_vacuum_threshold_mb")] public int DbVacuumThresholdMb { get; set; } = 500;
     /// <summary>parse_failure_log 保留天数。</summary>
-    public int DbParseFailureRetentionDays { get; set; } = 30;
+    [JsonPropertyName("db_parse_failure_retention_days")] public int DbParseFailureRetentionDays { get; set; } = 30;
 
     /// <summary>FCT 测试程序根目录（默认 C:\FTS）。</summary>
-    public string FctProgramSourceRoot { get; set; } = @"C:\FTS";
+    [JsonPropertyName("fct_program_source_root")] public string FctProgramSourceRoot { get; set; } = @"C:\FTS";
     /// <summary>测试程序压缩包输出目录（默认 D:\backup）。</summary>
-    public string FctProgramBackupDir { get; set; } = @"D:\backup";
-    public bool FctProgramBackupEnabled { get; set; } = true;
+    [JsonPropertyName("fct_program_backup_dir")] public string FctProgramBackupDir { get; set; } = @"D:\backup";
+    [JsonPropertyName("fct_program_backup_enabled")] public bool FctProgramBackupEnabled { get; set; } = true;
     /// <summary>磁盘上保留的 zip 份数（数据库记录永久保留）。</summary>
-    public int FctProgramBackupKeep { get; set; } = 10;
+    [JsonPropertyName("fct_program_backup_keep")] public int FctProgramBackupKeep { get; set; } = 10;
 
-    public string UpdateDir { get; set; } = "data/updates";
+    [JsonPropertyName("update_dir")] public string UpdateDir { get; set; } = "data/updates";
     /// <summary>只读更新源（共享文件夹/UNC 盘）。空 = v3.64.0 起默认产线共享（UpdaterScan.DefaultShareSource），
     /// 存量机台升级后自动接入共享热更；非空用配的值。本机 update_dir 恒为兜底扫描源，暂存/备份仍落本机。
     /// 想彻底关闭自动更新用 auto_update=false（总开关），不要靠清空本键。</summary>
-    public string UpdateSource { get; set; } = "";
-    public bool AutoUpdate { get; set; } = true;
+    [JsonPropertyName("update_source")] public string UpdateSource { get; set; } = "";
+    [JsonPropertyName("auto_update")] public bool AutoUpdate { get; set; } = true;
 
-    public bool LearnBaselineEnabled { get; set; } = false;
-    public bool LearnResourceSamplingEnabled { get; set; } = false;
-    public bool LearnPriorityEnabled { get; set; } = false;
-    public bool LearnFailMergeEnabled { get; set; } = false;
-    public string LearnFailMergeLevel { get; set; } = "signal";
-    public int LearnBaselineWindowDays { get; set; } = 7;
-    public double LearnBaselineSigma { get; set; } = 3.0;
-    public int LearnBaselineMinSamples { get; set; } = 30;
-    public bool LearnNormalEnabled { get; set; } = true;
-    public int LearnNormalMinSamples { get; set; } = 30;
-    public int LearnNormalStaleDays { get; set; } = 14;
-    public int LearnNormalVoteSignals { get; set; } = 3;
-    public int LearnNormalEventScore { get; set; } = 75;
-    public int LearnNormalMaxEventsPerDay { get; set; } = 10;
-    public int LearnGroupAlertMin { get; set; } = 3;
-    public int LearnResourceRetentionDays { get; set; } = 14;
+    [JsonPropertyName("learn_baseline_enabled")] public bool LearnBaselineEnabled { get; set; } = false;
+    [JsonPropertyName("learn_resource_sampling_enabled")] public bool LearnResourceSamplingEnabled { get; set; } = false;
+    [JsonPropertyName("learn_priority_enabled")] public bool LearnPriorityEnabled { get; set; } = false;
+    [JsonPropertyName("learn_fail_merge_enabled")] public bool LearnFailMergeEnabled { get; set; } = false;
+    [JsonPropertyName("learn_fail_merge_level")] public string LearnFailMergeLevel { get; set; } = "signal";
+    [JsonPropertyName("learn_baseline_window_days")] public int LearnBaselineWindowDays { get; set; } = 7;
+    [JsonPropertyName("learn_baseline_sigma")] public double LearnBaselineSigma { get; set; } = 3.0;
+    [JsonPropertyName("learn_baseline_min_samples")] public int LearnBaselineMinSamples { get; set; } = 30;
+    [JsonPropertyName("learn_normal_enabled")] public bool LearnNormalEnabled { get; set; } = true;
+    [JsonPropertyName("learn_normal_min_samples")] public int LearnNormalMinSamples { get; set; } = 30;
+    [JsonPropertyName("learn_normal_stale_days")] public int LearnNormalStaleDays { get; set; } = 14;
+    [JsonPropertyName("learn_normal_vote_signals")] public int LearnNormalVoteSignals { get; set; } = 3;
+    [JsonPropertyName("learn_normal_event_score")] public int LearnNormalEventScore { get; set; } = 75;
+    [JsonPropertyName("learn_normal_max_events_per_day")] public int LearnNormalMaxEventsPerDay { get; set; } = 10;
+    [JsonPropertyName("learn_group_alert_min")] public int LearnGroupAlertMin { get; set; } = 3;
+    [JsonPropertyName("learn_resource_retention_days")] public int LearnResourceRetentionDays { get; set; } = 14;
 
     // 规格06 多元深分析（analyze_*）
-    public bool AnalyzeCollectPass { get; set; } = true;
-    public int AnalyzeMaxFileKb { get; set; } = 2048;
-    public int AnalyzeMaxTestsPerFile { get; set; } = 1000;
-    public bool AnalyzeDriftEnabled { get; set; } = false;
-    public bool AnalyzeCpkEnabled { get; set; } = false;
-    public int AnalyzeWindowDays { get; set; } = 7;
-    public int AnalyzeMinSamples { get; set; } = 30;
-    public double AnalyzeDriftSigma { get; set; } = 3.0;
-    public double AnalyzeDriftWarnRatio { get; set; } = 1.0;
-    public int AnalyzeMeasureRetentionDays { get; set; } = 90;
-    public int AnalyzeFailItemRetentionDays { get; set; } = 90;
-    public bool AnalyzeTdmsEnabled { get; set; } = true;
-    public string TdmsRoot { get; set; } = "";
-    public int AnalyzeTdmsMaxKb { get; set; } = 65536;
-    public int AnalyzeTdmsMaxChannels { get; set; } = 400;
-    public bool AnalyzeFailAttrEnabled { get; set; } = true;
-    public bool AnalyzeFixtureEnabled { get; set; } = false;
-    public int AnalyzeAttrMinBucket { get; set; } = 20;
-    public double AnalyzeAttrDevRatio { get; set; } = 1.5;
-    public double AnalyzeEffectD { get; set; } = 0.8;
+    [JsonPropertyName("analyze_collect_pass")] public bool AnalyzeCollectPass { get; set; } = true;
+    [JsonPropertyName("analyze_max_file_kb")] public int AnalyzeMaxFileKb { get; set; } = 2048;
+    [JsonPropertyName("analyze_max_tests_per_file")] public int AnalyzeMaxTestsPerFile { get; set; } = 1000;
+    [JsonPropertyName("analyze_drift_enabled")] public bool AnalyzeDriftEnabled { get; set; } = false;
+    [JsonPropertyName("analyze_cpk_enabled")] public bool AnalyzeCpkEnabled { get; set; } = false;
+    [JsonPropertyName("analyze_window_days")] public int AnalyzeWindowDays { get; set; } = 7;
+    [JsonPropertyName("analyze_min_samples")] public int AnalyzeMinSamples { get; set; } = 30;
+    [JsonPropertyName("analyze_drift_sigma")] public double AnalyzeDriftSigma { get; set; } = 3.0;
+    [JsonPropertyName("analyze_drift_warn_ratio")] public double AnalyzeDriftWarnRatio { get; set; } = 1.0;
+    [JsonPropertyName("analyze_measure_retention_days")] public int AnalyzeMeasureRetentionDays { get; set; } = 90;
+    [JsonPropertyName("analyze_failitem_retention_days")] public int AnalyzeFailItemRetentionDays { get; set; } = 90;
+    [JsonPropertyName("analyze_tdms_enabled")] public bool AnalyzeTdmsEnabled { get; set; } = true;
+    [JsonPropertyName("tdms_root")] public string TdmsRoot { get; set; } = "";
+    [JsonPropertyName("analyze_tdms_max_kb")] public int AnalyzeTdmsMaxKb { get; set; } = 65536;
+    [JsonPropertyName("analyze_tdms_max_channels")] public int AnalyzeTdmsMaxChannels { get; set; } = 400;
+    [JsonPropertyName("analyze_fail_attr_enabled")] public bool AnalyzeFailAttrEnabled { get; set; } = true;
+    [JsonPropertyName("analyze_fixture_enabled")] public bool AnalyzeFixtureEnabled { get; set; } = false;
+    [JsonPropertyName("analyze_attr_min_bucket")] public int AnalyzeAttrMinBucket { get; set; } = 20;
+    [JsonPropertyName("analyze_attr_dev_ratio")] public double AnalyzeAttrDevRatio { get; set; } = 1.5;
+    [JsonPropertyName("analyze_effect_d")] public double AnalyzeEffectD { get; set; } = 0.8;
 
     // v3.63.0 判责内核（judge_*）
-    public bool JudgeEnabled { get; set; } = true;
+    [JsonPropertyName("judge_enabled")] public bool JudgeEnabled { get; set; } = true;
     /// <summary>判责权重覆盖 JSON（{"E1":4.0} 形态）；空 = 内置表。现场调权不发改版。</summary>
-    public string JudgeWeights { get; set; } = "";
+    [JsonPropertyName("judge_weights")] public string JudgeWeights { get; set; } = "";
 
     private static AppConfig? _instance;
     public const string FallbackWebhookUrl = "";
@@ -359,126 +365,21 @@ public class AppConfig
         } catch {}
         try
         {
-            using var doc = JsonDocument.Parse(File.Exists(path) ? File.ReadAllText(path) : "{}");
-            using var stream = new MemoryStream();
-            using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+            // 阶段3A：特性驱动序列化 + 共享底层保未知键合并，消灭 Load/Save/known-keys 三处手写同步。
+            // 键名唯一权威来源 = 各属性上的 [JsonPropertyName]；未知键（Fetcher 独有键/auto_start/fts 等）原样保留。
+            JsonObject? existing = null;
+            if (File.Exists(path))
             {
-                writer.WriteStartObject();
-                var known = new HashSet<string>(StringComparer.Ordinal)
-                {
-                    "station_id", "results_root", "fct_ini_path", "webhook_url", "skip_historical_scan",
-                    "log_level", "desktop_notify", "notify_min_interval_sec", "todo_scan_days",
-                    "feishu_banner_img_key",
-                    "feishu_banner_img_key_red", "feishu_banner_img_key_orange", "feishu_banner_img_key_blue",
-                    "feishu_banner_img_key_green", "feishu_banner_img_key_yellow",
-                    "parsers_path",
-                    "feishu_fail_merge_enabled", "feishu_fail_merge_window_sec", "feishu_fail_merge_max",
-                    "feishu_todo_overdue_enabled", "feishu_todo_overdue_days", "feishu_todo_overdue_min_severity",
-                    "todo_spec_merge",
-                    "db_maintenance_hour", "db_storage_auto_optimize", "db_storage_monitor_hours",
-                    "db_vacuum_threshold_mb", "db_parse_failure_retention_days",
-                    "fct_program_source_root", "fct_program_backup_dir", "fct_program_backup_enabled",
-                    "fct_program_backup_keep",
-                    "auto_update", "update_source", "update_dir",
-                    "learn_baseline_enabled", "learn_resource_sampling_enabled", "learn_priority_enabled",
-                    "learn_fail_merge_enabled", "learn_fail_merge_level", "learn_baseline_window_days",
-                    "learn_baseline_sigma", "learn_baseline_min_samples", "learn_normal_enabled",
-                    "learn_normal_min_samples", "learn_normal_stale_days",
-                    "learn_normal_vote_signals", "learn_normal_event_score", "learn_normal_max_events_per_day",
-                    "learn_group_alert_min",
-                    "learn_resource_retention_days",
-                    "analyze_collect_pass", "analyze_max_file_kb", "analyze_max_tests_per_file",
-                    "analyze_drift_enabled", "analyze_cpk_enabled", "analyze_window_days",
-                    "analyze_min_samples", "analyze_drift_sigma", "analyze_drift_warn_ratio",
-                    "analyze_measure_retention_days", "analyze_failitem_retention_days", "analyze_tdms_enabled",
-                    "tdms_root", "analyze_tdms_max_kb", "analyze_tdms_max_channels",
-                    "analyze_fail_attr_enabled", "analyze_fixture_enabled", "analyze_attr_min_bucket",
-                    "analyze_attr_dev_ratio", "analyze_effect_d",
-                    "judge_enabled", "judge_weights",
-                };
-                foreach (var prop in doc.RootElement.EnumerateObject())
-                {
-                    if (!known.Contains(prop.Name))
-                        prop.WriteTo(writer);
-                }
-                writer.WriteString("station_id", StationId);
-                writer.WriteString("results_root", ResultsRoot);
-                writer.WriteString("fct_ini_path", FctIniPath);
-                writer.WriteString("webhook_url", WebhookUrl);
-                writer.WriteBoolean("skip_historical_scan", SkipHistoricalScan);
-                writer.WriteString("log_level", LogLevel);
-                writer.WriteBoolean("desktop_notify", DesktopNotify);
-                writer.WriteNumber("notify_min_interval_sec", NotifyMinIntervalSec);
-                writer.WriteNumber("todo_scan_days", TodoScanDays);
-                writer.WriteNumber("todo_auto_close_quiet_days", TodoAutoCloseQuietDays);
-                writer.WriteString("feishu_banner_img_key", FeishuBannerImgKey);
-                writer.WriteString("feishu_banner_img_key_red", FeishuBannerImgKeyRed);
-                writer.WriteString("feishu_banner_img_key_orange", FeishuBannerImgKeyOrange);
-                writer.WriteString("feishu_banner_img_key_blue", FeishuBannerImgKeyBlue);
-                writer.WriteString("feishu_banner_img_key_green", FeishuBannerImgKeyGreen);
-                writer.WriteString("feishu_banner_img_key_yellow", FeishuBannerImgKeyYellow);
-                writer.WriteBoolean("feishu_fail_merge_enabled", FeishuFailMergeEnabled);
-                writer.WriteNumber("feishu_fail_merge_window_sec", FeishuFailMergeWindowSec);
-                writer.WriteNumber("feishu_fail_merge_max", FeishuFailMergeMax);
-                writer.WriteBoolean("feishu_todo_overdue_enabled", FeishuTodoOverdueEnabled);
-                writer.WriteNumber("feishu_todo_overdue_days", FeishuTodoOverdueDays);
-                writer.WriteString("feishu_todo_overdue_min_severity", FeishuTodoOverdueMinSeverity);
-                writer.WriteString("parsers_path", ParsersPath);
-                writer.WriteBoolean("todo_spec_merge", TodoSpecMerge);
-                writer.WriteNumber("db_maintenance_hour", DbMaintenanceHour);
-                writer.WriteBoolean("db_storage_auto_optimize", DbStorageAutoOptimize);
-                writer.WriteNumber("db_storage_monitor_hours", DbStorageMonitorHours);
-                writer.WriteNumber("db_vacuum_threshold_mb", DbVacuumThresholdMb);
-                writer.WriteNumber("db_parse_failure_retention_days", DbParseFailureRetentionDays);
-                writer.WriteString("fct_program_source_root", FctProgramSourceRoot);
-                writer.WriteString("fct_program_backup_dir", FctProgramBackupDir);
-                writer.WriteBoolean("fct_program_backup_enabled", FctProgramBackupEnabled);
-                writer.WriteNumber("fct_program_backup_keep", FctProgramBackupKeep);
-                writer.WriteBoolean("auto_update", AutoUpdate);
-                writer.WriteString("update_source", UpdateSource);
-                writer.WriteString("update_dir", UpdateDir);
-                writer.WriteBoolean("learn_baseline_enabled", LearnBaselineEnabled);
-                writer.WriteBoolean("learn_resource_sampling_enabled", LearnResourceSamplingEnabled);
-                writer.WriteBoolean("learn_priority_enabled", LearnPriorityEnabled);
-                writer.WriteBoolean("learn_fail_merge_enabled", LearnFailMergeEnabled);
-                writer.WriteString("learn_fail_merge_level", LearnFailMergeLevel);
-                writer.WriteNumber("learn_baseline_window_days", LearnBaselineWindowDays);
-                writer.WriteNumber("learn_baseline_sigma", LearnBaselineSigma);
-                writer.WriteNumber("learn_baseline_min_samples", LearnBaselineMinSamples);
-                writer.WriteBoolean("learn_normal_enabled", LearnNormalEnabled);
-                writer.WriteNumber("learn_normal_min_samples", LearnNormalMinSamples);
-                writer.WriteNumber("learn_normal_stale_days", LearnNormalStaleDays);
-                writer.WriteNumber("learn_normal_vote_signals", LearnNormalVoteSignals);
-                writer.WriteNumber("learn_normal_event_score", LearnNormalEventScore);
-                writer.WriteNumber("learn_normal_max_events_per_day", LearnNormalMaxEventsPerDay);
-                writer.WriteNumber("learn_group_alert_min", LearnGroupAlertMin);
-                writer.WriteNumber("learn_resource_retention_days", LearnResourceRetentionDays);
-                writer.WriteBoolean("analyze_collect_pass", AnalyzeCollectPass);
-                writer.WriteNumber("analyze_max_file_kb", AnalyzeMaxFileKb);
-                writer.WriteNumber("analyze_max_tests_per_file", AnalyzeMaxTestsPerFile);
-                writer.WriteBoolean("analyze_drift_enabled", AnalyzeDriftEnabled);
-                writer.WriteBoolean("analyze_cpk_enabled", AnalyzeCpkEnabled);
-                writer.WriteNumber("analyze_window_days", AnalyzeWindowDays);
-                writer.WriteNumber("analyze_min_samples", AnalyzeMinSamples);
-                writer.WriteNumber("analyze_drift_sigma", AnalyzeDriftSigma);
-                writer.WriteNumber("analyze_drift_warn_ratio", AnalyzeDriftWarnRatio);
-                writer.WriteNumber("analyze_measure_retention_days", AnalyzeMeasureRetentionDays);
-                writer.WriteNumber("analyze_failitem_retention_days", AnalyzeFailItemRetentionDays);
-                writer.WriteBoolean("analyze_tdms_enabled", AnalyzeTdmsEnabled);
-                writer.WriteString("tdms_root", TdmsRoot);
-                writer.WriteNumber("analyze_tdms_max_kb", AnalyzeTdmsMaxKb);
-                writer.WriteNumber("analyze_tdms_max_channels", AnalyzeTdmsMaxChannels);
-                writer.WriteBoolean("analyze_fail_attr_enabled", AnalyzeFailAttrEnabled);
-                writer.WriteBoolean("analyze_fixture_enabled", AnalyzeFixtureEnabled);
-                writer.WriteNumber("analyze_attr_min_bucket", AnalyzeAttrMinBucket);
-                writer.WriteNumber("analyze_attr_dev_ratio", AnalyzeAttrDevRatio);
-                writer.WriteNumber("analyze_effect_d", AnalyzeEffectD);
-                writer.WriteBoolean("judge_enabled", JudgeEnabled);
-                writer.WriteString("judge_weights", JudgeWeights);
-                writer.WriteEndObject();
+                var node = JsonNode.Parse(File.ReadAllText(path));
+                if (node is JsonObject obj) existing = obj;
+                else if (node != null)
+                    throw new JsonException("config.json 根节点不是 JSON 对象，拒绝覆写");
             }
+            var mine = JsonSerializer.SerializeToNode(this) as JsonObject
+                ?? throw new JsonException("AppConfig 序列化结果不是 JSON 对象");
+            var merged = ConfigMerge.MergeSelfWrite(existing, mine);
             var tmp = path + ".tmp";
-            File.WriteAllBytes(tmp, stream.ToArray());
+            File.WriteAllText(tmp, merged.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
             File.Move(tmp, path, overwrite: true);
             return true;
         }

@@ -9,6 +9,7 @@
     "desktop_notify": true,
     "notify_min_interval_sec": 15,
     "todo_scan_days": 30,
+    "todo_auto_close_quiet_days": 7,
     "feishu_banner_img_key": "",
     "feishu_banner_img_key_red": "",
     "feishu_banner_img_key_orange": "",
