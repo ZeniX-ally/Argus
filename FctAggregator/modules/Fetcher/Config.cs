@@ -74,10 +74,10 @@ public sealed class Config
             root = new();
         }
 
+        // 阶段3A：与 AppConfig.Save 共用 ConfigMerge.MergeSelfWrite 保未知键合并。
+        // 损坏时 throw（InvalidDataException）是本 CLI 工具的 fail-fast 契约，与 AppConfig 的 return false 不同，保持不变。
         if (JsonSerializer.SerializeToNode(this, Opts) is JsonObject mine)
-        {
-            foreach (var kv in mine) root[kv.Key] = kv.Value?.DeepClone();
-        }
+            root = FctAggregator.ConfigMerge.MergeSelfWrite(root, mine);
 
         var tmp = path + ".tmp";
         File.WriteAllText(tmp, root.ToJsonString(Opts));
