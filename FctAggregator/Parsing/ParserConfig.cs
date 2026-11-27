@@ -17,7 +17,8 @@ public sealed class ParserRuleSet
         {
             ["P_"] = "PASS", ["F_"] = "FAIL", ["O_"] = "AUTO",
         },
-        IgnoredFailSteps = new List<string> { "Get Unit Information", "UUT Status Err" },
+        // 默认值引用共享常量（FailedTestExtractor），parsers.json 仍可整体覆盖——保留可配置能力
+        IgnoredFailSteps = FailedTestExtractor.IgnoredFailSteps.ToList(),
         AttrBatchTs = "TIMESTAMP",
         AttrFactoryUser = "USER",
         AttrTester = "TESTER",

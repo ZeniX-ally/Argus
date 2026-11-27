@@ -6,7 +6,7 @@ namespace FctAggregator;
 
 public static class XmlParser
 {
-    private static readonly string[] IgnoredFailSteps = { "Get Unit Information", "UUT Status Err" };
+    // IgnoredFailSteps 单一来源已收敛至 FailedTestExtractor（阶段3C 共享内核）
 
     public class ParseResult
     {
@@ -74,21 +74,16 @@ public static class XmlParser
                         r.FixtureId ??= reader.GetAttribute("FIXTURE_ID");
                         break;
                     case "TEST":
-                        if (reader.GetAttribute("STATUS") == "Failed")
+                        var failedTest = FailedTestExtractor.TryBuild(
+                            reader.GetAttribute("STATUS"), reader.GetAttribute("NAME"),
+                            reader.GetAttribute("VALUE"), reader.GetAttribute("HILIM"),
+                            reader.GetAttribute("LOLIM"), reader.GetAttribute("UNIT"),
+                            reader.GetAttribute("RULE"));
+                        if (failedTest != null)
                         {
-                            var name = reader.GetAttribute("NAME") ?? "";
-                            if (Array.Exists(IgnoredFailSteps, ig => name.Contains(ig))) break;
                             r.HasFailItems = true;
-                            r.FailReason ??= name;
-                            r.FailedTests.Add(new FailedTest
-                            {
-                                Name = name,
-                                Value = reader.GetAttribute("VALUE") ?? "",
-                                Hilim = reader.GetAttribute("HILIM") ?? "",
-                                Lolim = reader.GetAttribute("LOLIM") ?? "",
-                                Unit = reader.GetAttribute("UNIT") ?? "",
-                                Rule = reader.GetAttribute("RULE") ?? "",
-                            });
+                            r.FailReason ??= failedTest.Name;
+                            r.FailedTests.Add(failedTest);
                         }
                         break;
                 }

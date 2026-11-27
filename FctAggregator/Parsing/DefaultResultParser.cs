@@ -207,21 +207,26 @@ public sealed class DefaultResultParser : IResultParser
                         r.FixtureId ??= reader.GetAttribute(_rules.AttrFixtureId);
                         break;
                     case "TEST":
-                        if (reader.GetAttribute(_rules.AttrTestStatus) == "Failed")
+                        // 阶段3C 共享内核：判定/过滤/建项走 FailedTestExtractor；
+                        // 忽略清单保留 _rules.IgnoredFailSteps（parsers.json 可覆盖）作为输入。
+                        var name = reader.GetAttribute(_rules.AttrTestName);
+                        if (reader.GetAttribute(_rules.AttrTestStatus) == "Failed"
+                            && FailedTestExtractor.IsIgnored(name ?? "", _rules.IgnoredFailSteps))
                         {
-                            var name = reader.GetAttribute(_rules.AttrTestName) ?? "";
-                            if (_rules.IgnoredFailSteps.Any(ig => name.Contains(ig))) { r.SawIgnoredFail = true; break; }
+                            r.SawIgnoredFail = true;
+                            break;
+                        }
+                        var built = FailedTestExtractor.TryBuild(
+                            reader.GetAttribute(_rules.AttrTestStatus), name,
+                            reader.GetAttribute(_rules.AttrTestValue), reader.GetAttribute(_rules.AttrTestHilim),
+                            reader.GetAttribute(_rules.AttrTestLolim), reader.GetAttribute(_rules.AttrTestUnit),
+                            reader.GetAttribute(_rules.AttrTestRule),
+                            _rules.IgnoredFailSteps);
+                        if (built != null)
+                        {
                             r.HasFailItems = true;
-                            r.FailReason ??= name;
-                            r.FailedTests.Add(new FailedTest
-                            {
-                                Name = name,
-                                Value = reader.GetAttribute(_rules.AttrTestValue) ?? "",
-                                Hilim = reader.GetAttribute(_rules.AttrTestHilim) ?? "",
-                                Lolim = reader.GetAttribute(_rules.AttrTestLolim) ?? "",
-                                Unit = reader.GetAttribute(_rules.AttrTestUnit) ?? "",
-                                Rule = reader.GetAttribute(_rules.AttrTestRule) ?? "",
-                            });
+                            r.FailReason ??= built.Name;
+                            r.FailedTests.Add(built);
                         }
                         break;
                 }
