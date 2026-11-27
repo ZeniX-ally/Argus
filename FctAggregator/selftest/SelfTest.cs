@@ -1335,17 +1335,17 @@ class SelfTest
         var updDir = Path.Combine(root, "updates");
         Directory.CreateDirectory(updDir);
 
-        Check(UpdateChecker.ParseZipVersion("Argus-v9.9.9-update.zip") == new Version(9, 9, 9),
-              "解析更新包名 Argus-v9.9.9-update.zip -> 9.9.9");
-        Check(UpdateChecker.ParseZipVersion("Argus-v3.5.3.zip") == new Version(3, 5, 3),
-              "兼容完整包名 Argus-v3.5.3.zip -> 3.5.3");
-        Check(UpdateChecker.ParseZipVersion("Argus-v1.2.zip") == new Version(1, 2),
-              "两位版本号 Argus-v1.2.zip -> 1.2");
+        Check(UpdateChecker.ParseZipVersion("Argus-v9.9.9-update.zip") == new Version(9, 9, 9, 0),
+              "解析更新包名 Argus-v9.9.9-update.zip -> 9.9.9.0（统一后恒 4 段）");
+        Check(UpdateChecker.ParseZipVersion("Argus-v3.5.3.zip") == new Version(3, 5, 3, 0),
+              "兼容完整包名 Argus-v3.5.3.zip -> 3.5.3.0（统一后恒 4 段）");
+        Check(UpdateChecker.ParseZipVersion("Argus-v1.2.zip") == new Version(1, 2, 0, 0),
+              "两位版本号 Argus-v1.2.zip -> 1.2.0.0（统一后恒 4 段补齐）");
         Check(UpdateChecker.ParseZipVersion("readme.txt") == null, "非 zip 文件名 -> null");
 
         var db = new Database(Path.Combine(root, "meta.db"));
         var cur = UpdateChecker.CurrentVersion;
-        var newer = new Version(cur.Major + 1, 0, 0);
+        var newer = new Version(cur.Major + 1, 0, 0, 0); // 恒 4 段：统一后 ParseZipVersion/PromptedVersions 链路均按 4 段比较
 
         var zipPath = Path.Combine(updDir, $"Argus-v{newer}-update.zip");
         MakeRealZip(zipPath);
@@ -1434,7 +1434,7 @@ Argus 统一发布包  v{newer}
         {
             AppConfig.Instance.UpdateSource = srcOnly;
             var fromSrc = UpdateChecker.Scan(null, db);
-            Check(fromSrc != null && fromSrc.Version == new Version(9, 9, 9) &&
+            Check(fromSrc != null && fromSrc.Version == new Version(9, 9, 9, 0) &&
                   string.Equals(Path.GetDirectoryName(fromSrc.ZipPath), srcOnly, StringComparison.OrdinalIgnoreCase),
                   "update_source: 只读源优先生效，包路径取自源目录");
             var srcNotes = UpdateChecker.GetReleaseNotes(new Version(9, 9, 9));
@@ -1898,8 +1898,8 @@ Argus 统一发布包  v{newer}
             cwLive.CopyFrom(new AppConfig { LearnNormalEnabled = false, DesktopNotify = false });
             Check(!cwLive.LearnNormalEnabled && !cwLive.DesktopNotify,
                 "ConfigWatcher 热加载: CopyFrom 原地改实例（不换引用）");
-            Check(UpdateChecker.ParseZipVersion("Argus-v3.26.0-update.zip") == new Version(3, 26, 0),
-                "无感热升级: 更新包文件名解析版本号");
+            Check(UpdateChecker.ParseZipVersion("Argus-v3.26.0-update.zip") == new Version(3, 26, 0, 0),
+                "无感热升级: 更新包文件名解析版本号（统一后恒 4 段）");
         }
 
 
@@ -4464,10 +4464,10 @@ Argus 统一发布包  v{newer}
         catch { vt2 = "THROW"; }
         Check(vt2 == "1.2", $"版本文本：两段版本不抛异常（实得 {vt2}）");
         Check(UpdateChecker.VersionText(null) == "unknown", "版本文本：解析失败回落 unknown");
-        Check(UpdateChecker.ParseZipVersion("Argus-v1.2.3.zip")?.ToString() == "1.2.3"
-              && UpdateChecker.ParseZipVersion("Argus_1.2.3.zip")?.ToString() == "1.2.3"
-              && UpdateChecker.ParseZipVersion("Argus 1.2.3.zip")?.ToString() == "1.2.3",
-            "更新包解析：Argus[-_空格]v? 三种命名都能识别（扫描已放宽到 Argus*.zip）");
+        Check(UpdateChecker.ParseZipVersion("Argus-v1.2.3.zip") == new Version(1, 2, 3, 0)
+              && UpdateChecker.ParseZipVersion("Argus_1.2.3.zip") == new Version(1, 2, 3, 0)
+              && UpdateChecker.ParseZipVersion("Argus 1.2.3.zip") == new Version(1, 2, 3, 0),
+            "更新包解析：Argus[-_空格]v? 三种命名都能识别（统一后恒 4 段，扫描已放宽到 Argus*.zip）");
 
         // ── 飞书：HTTP 200 + 业务非 0 码必须判失败（否则该条 FAIL 被永久标记已推送）──
         Check(FeishuNotifier.IsBusinessSuccess("{\"code\":0,\"msg\":\"success\"}"),
@@ -7526,8 +7526,8 @@ Argus 统一发布包  v{newer}
         Directory.CreateDirectory(root);
         var cfg = AppConfig.Instance;
         var cur = UpdateChecker.CurrentVersion;
-        var vNew = new Version(cur.Major + 2, 1, 0);
-        var vMid = new Version(cur.Major + 2, 0, 0);
+        var vNew = new Version(cur.Major + 2, 1, 0, 0); // 恒 4 段（ParseZipVersion 统一后）
+        var vMid = new Version(cur.Major + 2, 0, 0, 0);
 
         // ── zip 可用性预检（纯函数）──
         var good = Path.Combine(root, "good.zip");

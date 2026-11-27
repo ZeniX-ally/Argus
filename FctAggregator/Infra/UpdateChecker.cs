@@ -13,13 +13,15 @@ public static class UpdateChecker
         System.Reflection.Assembly.GetExecutingAssembly().GetName().Version
         ?? new Version(0, 0, 0);
 
+    /// <summary>解析 zip 文件名里的版本号。v3.66.x 起统一委托 UpdaterScan.ParseZipVersion（权威实现：
+    /// 锚定 + .zip 预检 + 恒 4 段补齐），杜绝无锚定子串误命中。保留 public 签名兼容。</summary>
     public static Version? ParseZipVersion(string fileName)
-    {
-        var m = System.Text.RegularExpressions.Regex.Match(fileName,
-            @"Argus[-_ ]v?(\d+\.\d+(?:\.\d+)?(?:\.\d+)?)(?:[-_ ]update)?\.zip",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        return m.Success && Version.TryParse(m.Groups[1].Value, out var v) ? v : null;
-    }
+        => UpdaterCore.UpdaterScan.ParseZipVersion(fileName);
+
+    /// <summary>版本段数归一化为恒 4 段：统一后的 ParseZipVersion 恒返回 4 段，而库内已存的
+    /// "9.9.9"（3 段字符串）TryParse 回来是 3 段，直接比较会不相等导致重复提示。补齐后两侧一致。</summary>
+    private static Version Normalize4(Version v)
+        => new Version(v.Major, Math.Max(v.Minor, 0), Math.Max(v.Build, 0), Math.Max(v.Revision, 0));
 
     public static HashSet<Version> PromptedVersions(Database? db = null)
     {
@@ -29,7 +31,7 @@ public static class UpdateChecker
             var raw = (db ?? EngineDb()).GetMeta(PromptedKey);
             if (string.IsNullOrEmpty(raw)) return set;
             foreach (var s in raw.Split(',', StringSplitOptions.RemoveEmptyEntries))
-                if (Version.TryParse(s.Trim(), out var v)) set.Add(v);
+                if (Version.TryParse(s.Trim(), out var v)) set.Add(Normalize4(v));
         }
         catch {  }
         return set;
@@ -41,7 +43,7 @@ public static class UpdateChecker
         {
             var d = db ?? EngineDb();
             var set = PromptedVersions(d);
-            if (!set.Add(ver)) return;
+            if (!set.Add(Normalize4(ver))) return;
             var joined = string.Join(",", set.OrderBy(v => v).Select(v => v.ToString()));
             d.SetMeta(PromptedKey, joined);
         }
