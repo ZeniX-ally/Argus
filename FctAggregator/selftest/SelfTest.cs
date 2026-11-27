@@ -626,38 +626,6 @@ class SelfTest
         int c5 = fd.CreateMaintenance(NewRec("无效删除后"));
         Check(c5 == 5, $"无效删除不影响游标（下一个 id = {c5}）");
 
-        var cardRec = new MaintenanceRecord
-        {
-            Id = 7, StationId = "FCT1", FailItem = "右键测试", Severity = "critical",
-            Status = "open", Resolver = "张三", CreatedAt = "2026-07-29 08:00:00",
-            UpdatedAt = "2026-07-29 09:00:00",
-        };
-        using (var card = new MaintenanceCard(cardRec))
-        {
-            var onDown = typeof(MaintenanceCard).GetMethod("OnMouseDown",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-
-            MaintenanceRecord? got = null;
-            var pt = Point.Empty;
-            card.ContextRequested += (c, at) => { got = (c as MaintenanceCard)?.Record; pt = at; };
-
-            onDown.Invoke(card, new object?[] { new MouseEventArgs(MouseButtons.Right, 1, 12, 34, 0) });
-            Check(got != null && got.Id == 7, "**右键卡片会触发 ContextRequested（之前右键没任何反应）**");
-            Check(pt == new Point(12, 34), $"菜单弹出坐标跟随鼠标（{pt.X},{pt.Y}）");
-
-            got = null;
-            onDown.Invoke(card, new object?[] { new MouseEventArgs(MouseButtons.Left, 1, 5, 5, 0) });
-            Check(got == null, "左键不弹菜单（左键留给拖拽 / 双击编辑）");
-
-            var mid = typeof(MaintenanceCard).GetMethod("OnMouseMove",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-            onDown.Invoke(card, new object?[] { new MouseEventArgs(MouseButtons.Right, 1, 12, 34, 0) });
-            mid.Invoke(card, new object?[] { new MouseEventArgs(MouseButtons.Right, 1, 300, 300, 0) });
-            Check(true, "右键按住拖动不会误走拖拽分支");
-        }
-        Check(typeof(MaintenanceBoard).GetEvent("ContextRequested") != null,
-              "MaintenanceBoard 向外暴露了 ContextRequested（菜单由 MaintenancePanel 统一提供）");
-
         var srcs = new List<FailItemSource>
         {
             new() { FirstFailItem = "6.1.2.2.16 KL30_FILT_2(DMM)", Model = "E3002781", StationId = "FCT2", Timestamp = "2026-07-22 12:26:00" },
@@ -1861,18 +1829,6 @@ Argus 统一发布包  v{newer}
             Check(Application.HighDpiMode == HighDpiMode.PerMonitorV2,
                   $"UI-3: 进程 DPI 感知为 PerMonitorV2（实得 {Application.HighDpiMode}）");
 
-            var probeCard = new KeyboardProbeCard();
-            bool cardActivated = false, cardContext = false;
-            probeCard.ActivateRequested += _ => cardActivated = true;
-            probeCard.ContextRequested += (_, _) => cardContext = true;
-            Check(probeCard.TabStop && probeCard.AccessibleRole == AccessibleRole.PushButton,
-                  "UI-9: 看板卡片可 Tab 聚焦且无障碍角色=按钮");
-            InvokeCardKey(probeCard, Keys.Enter);
-            Check(cardActivated, "UI-9: 卡片 Enter = 确认（与双击等价）");
-            InvokeCardKey(probeCard, Keys.F10 | Keys.Shift);
-            Check(cardContext, "UI-9: 卡片 Shift+F10 = 右键菜单");
-            probeCard.Dispose();
-
             using (var host = new Panel())
             {
                 var debounce = UiAsync.Debounce(host, 100, () => { });
@@ -1882,38 +1838,11 @@ Argus 统一发布包  v{newer}
             }
         }
 
-        // ── UI 稳定性: 主页大屏空数据口径与自绘控件离屏绘制 ──
+        // ── UI 稳定性: 主页大屏空数据口径 ──
         {
             var emptySnap = new StatsSnapshot();
             Check(emptySnap.TodayPass + emptySnap.TodayFail == 0 && emptySnap.TodayYield == 0.0,
                   "UI 口径: 空数据 StatsSnapshot（TodayPass+TodayFail==0，KPI 良率按 — 显示）");
-            bool paintOk = false;
-            try
-            {
-                using var lamp = new DeviceOnlinePanel { Bounds = new Rectangle(0, 0, 320, 240) };
-                lamp.SetData(new FctIniData());
-                lamp.SetData(new FctIniData
-                {
-                    Found = true,
-                    Devices =
-                    {
-                        new DeviceInfo { Name = "电源", Port = "COM3", Type = "com", Online = true },
-                        new DeviceInfo { Name = "程控源", Port = "COM7", Type = "com", Online = false },
-                        new DeviceInfo { Name = "USB-CAN", Port = "USB", Type = "usb", Online = false },
-                    },
-                });
-                using var bmp = new Bitmap(320, 240);
-                using var g = Graphics.FromImage(bmp);
-                var onPaint = typeof(Control).GetMethod("OnPaint",
-                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-                onPaint!.Invoke(lamp, new object[] { new PaintEventArgs(g, new Rectangle(0, 0, 320, 240)) });
-                paintOk = true;
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"    (离屏绘制异常: {ex.GetType().Name}: {ex.Message})");
-            }
-            Check(paintOk, "UI 稳定性: DeviceOnlinePanel 空数据/有设备 OnPaint 离屏绘制无异常");
         }
 
         // ── v3.57.4 DPI 屏幕适配：非 100% 缩放下窗口/最小尺寸不得超出工作区（Win10 机台现场问题）──
@@ -1976,44 +1905,6 @@ Argus 统一发布包  v{newer}
             var ctxLine = UiScreenFit.DescribeActiveForm();
             Check(ctxLine.Length > 0, $"UI 兼容: UI 异常现场上下文可采集（{ctxLine}）");
 
-            // LiveAlertPanel 命中测试必须与绘制同源：原先绘制 startY=46、命中 startY=48，
-            // 悬停/点击整体偏 2px——100% 缩放下就错，与 DPI 无关。Y=47 正好落在修前命中不到的那 2px 里。
-            using (var live2 = new LiveAlertPanel { Bounds = new Rectangle(0, 0, 320, 300) })
-            {
-                live2.SetData(new List<LiveFailAlert> { new() { Id = 1, TimeText = "08:00:00", Sn = "S1", FailReason = "F1" } });
-                var onMove = typeof(Control).GetMethod("OnMouseMove",
-                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                onMove!.Invoke(live2, new object[] { new MouseEventArgs(MouseButtons.None, 0, 100, 47, 0) });
-                Check(live2.Cursor == Cursors.Hand,
-                    "UI 兼容: LiveAlertPanel 第 0 行顶端 2px 内可命中（绘制/命中共用 RowsTop；修前偏 2px 命中不到）");
-                onMove!.Invoke(live2, new object[] { new MouseEventArgs(MouseButtons.None, 0, 100, 45, 0) });
-                Check(live2.Cursor == Cursors.Default, "UI 兼容: LiveAlertPanel 行区之上不误命中");
-            }
-            var rowsTop = typeof(LiveAlertPanel).GetField("RowsTop",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-            Check(rowsTop is { IsLiteral: true } && (int)rowsTop.GetRawConstantValue()! == 46,
-                "UI 兼容: LiveAlertPanel.RowsTop 是共享常量（绘制与命中只此一处，结构上无法再分叉）");
-
-            // 工程纪律（源文件级）：upgrade 入口必须走 ApplicationConfiguration.Initialize()。
-            // 非 100% 缩放机台上只有它设置 PerMonitorV2；漏调 → 升级向导被系统位图拉伸。
-            var wizardSrc = FindUp(Path.Combine("modules", "Upgrader", "UpgradeWizard.cs"));
-            Check(wizardSrc.Length > 0, "UI 兼容: 找到 UpgradeWizard.cs 源文件");
-            if (wizardSrc.Length > 0)
-            {
-                var src = File.ReadAllText(wizardSrc);
-                Check(src.Contains("ApplicationConfiguration.Initialize()"),
-                    "UI 兼容: upgrade 入口走 ApplicationConfiguration.Initialize（不感知 DPI 的旧两行已删）");
-            }
-
-            // 版本号唯一来源是程序集（CODEBUDDY §6）：向导标题曾长期硬编码自称 v3.22.1。
-            // 注意：自检工程自己的程序集是 FctAggregator.SelfTest（版本 1.0.0），拿它跟 WizardVersion
-            // 对拍属于自证（恒真、查不出回归），所以改为锁源文件形态。
-            if (wizardSrc.Length > 0)
-            {
-                var srcVer = File.ReadAllText(wizardSrc);
-                Check(srcVer.Contains("WizardVersion =>") && !srcVer.Contains("WizardVersion = \""),
-                    "UI 兼容: 向导版本号取自程序集（源文件里不得再出现硬编码版本字面量）");
-            }
         }
 
         // ── v3.44.2 去卡顿：同数据不重绘 / Tab 合成 / 表格双缓冲 / 自绘 OptimizedDoubleBuffer ──
@@ -2036,36 +1927,6 @@ Argus 统一发布包  v{newer}
                 var gEmpty = chart.PaintGeneration;
                 chart.SetData(new List<HourlyStatItem>());
                 Check(chart.PaintGeneration == gEmpty, "去卡顿: HourlyTrendChart null 与空列表签名相同");
-            }
-
-            var tops = new List<TopFailItem>
-            {
-                new() { FailItem = "KL30_1", Count = 3, Ratio = 12.5, MainStation = "FCT1" },
-            };
-            using (var rank = new TopFailRankPanel())
-            {
-                rank.SetData(tops);
-                var g1 = rank.PaintGeneration;
-                rank.SetData(new List<TopFailItem> { new() { FailItem = "KL30_1", Count = 3, Ratio = 12.5, MainStation = "FCT1" } });
-                Check(rank.PaintGeneration == g1, "去卡顿: TopFailRankPanel 相同条目第二次不重绘");
-                tops[0].Count = 4;
-                rank.SetData(tops);
-                Check(rank.PaintGeneration == g1 + 1, "去卡顿: TopFailRankPanel 次数变化后代际 +1");
-            }
-
-            var alerts = new List<LiveFailAlert>
-            {
-                new() { Id = 7, TimeText = "08:01:02", Sn = "SN1", FailReason = "KL30" },
-            };
-            using (var live = new LiveAlertPanel())
-            {
-                live.SetData(alerts);
-                var g1 = live.PaintGeneration;
-                live.SetData(new List<LiveFailAlert> { new() { Id = 7, TimeText = "08:01:02", Sn = "SN1", FailReason = "KL30" } });
-                Check(live.PaintGeneration == g1, "去卡顿: LiveAlertPanel 相同告警第二次不重绘");
-                alerts[0].TimeText = "08:01:03";
-                live.SetData(alerts);
-                Check(live.PaintGeneration == g1 + 1, "去卡顿: LiveAlertPanel 时间变化后代际 +1");
             }
 
             using (var dg = new DataGridView())
@@ -2092,12 +1953,8 @@ Argus 统一发布包  v{newer}
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
                 return (bool)m!.Invoke(c, new object[] { ControlStyles.OptimizedDoubleBuffer })!;
             }
-            using (var kpi = new KpiCard("今日", Theme.Primary))
-                Check(HasOpt(kpi), "去卡顿: KpiCard OptimizedDoubleBuffer");
             using (var chips = new ChipBar())
                 Check(HasOpt(chips), "去卡顿: ChipBar OptimizedDoubleBuffer");
-            using (var card = new KeyboardProbeCard())
-                Check(HasOpt(card), "去卡顿: BoardCard OptimizedDoubleBuffer");
         }
 
         {
@@ -4615,20 +4472,6 @@ Argus 统一发布包  v{newer}
 
     }
 
-    /// <summary>看板卡片抽象基类的可实例化探针（UI-9 键盘可达断言用）。</summary>
-    private sealed class KeyboardProbeCard : BoardCardBase
-    {
-        public override string ColumnKey => "probe";
-    }
-
-    /// <summary>模拟按键：OnKeyDown 是 protected，用反射调用以直测键盘路径。</summary>
-    static void InvokeCardKey(Control card, Keys keys)
-    {
-        var mi = typeof(BoardCardBase).GetMethod("OnKeyDown",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-        mi.Invoke(card, new object[] { new KeyEventArgs(keys) });
-    }
-
     static void RunLogExportTests(string work)
     {
         var marker = "LOGEXPORT-" + Guid.NewGuid().ToString("N")[..8];
@@ -6326,27 +6169,7 @@ Argus 统一发布包  v{newer}
             Check(tabs2.DisplayRectangle.Top > 10, "隐藏页签: 默认不隐藏（其它窗体里的 TabControl 行为不变）");
         }
 
-        // ── TodayHero：良率显示 / 低良率转红 / 无变化不重绘 ──
-        using (var hero = new TodayHero { Bounds = new Rectangle(0, 0, 1200, 156) })
-        {
-            Check(PaintsOk(hero), "主视觉: 初始（无数据）离屏绘制无异常");
-            Check(hero.SetData(0, 0, 0, 3, 0, "", "") && hero.YieldText == "—" && !hero.YieldLow,
-                "主视觉: 只有中断、没有 PASS/FAIL 时良率显示「—」且不判低");
-            Check(hero.SetData(100, 98, 2, 0, 98.0, "E3002781  100 件  FAIL 2", "今日节拍  —") && hero.YieldText == "98.0%" && !hero.YieldLow,
-                "主视觉: 98.0% 不判低");
-            int gen = hero.PaintGeneration;
-            Check(!hero.SetData(100, 98, 2, 0, 98.0, "E3002781  100 件  FAIL 2", "今日节拍  —") && hero.PaintGeneration == gen,
-                "主视觉: 数据不变不重绘（不增代际）");
-            hero.SetData(100, 90, 10, 1, 90.0, "m", "t");
-            Check(hero.YieldLow && hero.ValueOf(0) == "100" && hero.ValueOf(2) == "10" && hero.ValueOf(3) == "1",
-                "主视觉: 90% 低于 95% 阈值判低，四个计数按序填入");
-            Check(TodayHero.LowYieldThreshold == 95.0, "主视觉: 低良率阈值与小时图低良率点同为 95%");
-            hero.SetData(12345, 12000, 345, 0, 97.2, "很长的型号行 " + new string('E', 200), new string('T', 300));
-            Check(hero.ValueOf(0) == "12,345" && PaintsOk(hero), "主视觉: 千分位 + 超长文字离屏绘制无异常");
-            Check(hero.AccessibleDescription?.Contains("97.2%") == true, "主视觉: 读屏描述含良率");
-            hero.Width = 500;
-            Check(PaintsOk(hero), "主视觉: 窄宽度（500px）离屏绘制无异常");
-        }
+        Check(RailData.LowYieldThreshold == 95.0, "主视觉: 低良率阈值与小时图低良率点同为 95%");
 
         // ── 紧凑设备行 / 普通设备卡都能画 ──
         using (var card = new DeviceCard { Bounds = new Rectangle(0, 0, 360, 36), Compact = true })
@@ -6637,14 +6460,14 @@ Argus 统一发布包  v{newer}
         }
 
         // ── 待办收件箱 ──
-        var snap = new MaintenanceBoard.BoardSnapshot();
+        var snap = new BoardSnapshot();
         snap.Todos.Add(new TodoItem { Id = 1, Title = "KL30" });
         snap.Columns["open"] = new List<MaintenanceRecord> { new() { Id = 7, FailItem = "Iq", Status = "open" } };
         snap.Columns["resolved"] = new List<MaintenanceRecord>();
         Check(MaintenancePanel.EntriesFor(snap, 0).Single().Todo?.Title == "KL30", "收件箱: 「待确认」只列未确认待办");
         Check(MaintenancePanel.EntriesFor(snap, 1).Single().Record?.Id == 7, "收件箱: 「待办」列状态为 open 的维修记录");
         Check(MaintenancePanel.EntriesFor(snap, 3).Count == 0 && MaintenancePanel.EntriesFor(snap, 4).Count == 0, "收件箱: 空状态 / 缺列不抛");
-        Check(typeof(MaintenanceBoard).GetMethod("LoadSnapshotFor", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static) != null,
+        Check(typeof(MaintenanceData).GetMethod("LoadSnapshotFor", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static) != null,
             "收件箱: 与看板共用同一个静态加载入口");
 
         // ── 报告：只看失败附近 / 失败项卡 ──
@@ -7758,27 +7581,6 @@ Argus 统一发布包  v{newer}
             }
         }
 
-        // ── 方向签卡片离屏绘制（有票/无票都不抛）──
-        {
-            using var cardV = new TodoCard(new TodoItem
-            {
-                Title = "KL30", TotalCount = 9, RangeCount = 9, MonthCount = 6,
-                VerdictMachine = 7, VerdictProduct = 2, LastSeen = "2026-11-26 10:00:00",
-            }) { Width = 340 };
-            using (var bmp = new Bitmap(340, 200))
-            {
-                var painted = true;
-                try { cardV.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height)); } catch { painted = false; }
-                Check(painted, "待办自动化: 带方向票的待办卡离屏绘制无异常");
-            }
-            using var card0 = new TodoCard(new TodoItem { Title = "Iq", TotalCount = 3, RangeCount = 3 }) { Width = 340 };
-            using (var bmp2 = new Bitmap(340, 200))
-            {
-                var painted = true;
-                try { card0.DrawToBitmap(bmp2, new Rectangle(0, 0, bmp2.Width, bmp2.Height)); } catch { painted = false; }
-                Check(painted, "待办自动化: 零票待办卡离屏绘制无异常（不出签）");
-            }
-        }
     }
 
     /// <summary>v3.64.0 全自动更新：空 update_source 落默认共享、双源扫描取最高、

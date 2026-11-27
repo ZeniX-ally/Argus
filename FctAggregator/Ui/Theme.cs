@@ -396,8 +396,7 @@ public static class Theme
 
     private static bool IsSkipped(Control c) =>
         (c.Tag as string) == SkipTag
-        || c is KpiCard or ChipBar or SectionPanel or ToolHost
-        || c is BoardCardBase or MaintenanceBoard
+        || c is ChipBar or SectionPanel or ToolHost
         || c is RichTextBox
         || c is ProgressBar
         || c.GetType().Name == "WaveformPanel";

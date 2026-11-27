@@ -20,8 +20,11 @@ public sealed class RailData
     public Dictionary<long, (string Text, Judgment.VerdictView.VerdictTone Tone)> VerdictChips = new();
     public string FootRoot = "", FootDb = "", FootVersion = "";
 
+    /// <summary>低良率阈值（%），主视觉/状态栏共用口径。</summary>
+    public const double LowYieldThreshold = 95.0;
+
     public bool HasToday => Pass + Fail > 0;
-    public bool YieldLow => HasToday && Yield < TodayHero.LowYieldThreshold;
+    public bool YieldLow => HasToday && Yield < LowYieldThreshold;
 
     /// <summary>「比昨天 低 1.2%」类对照；昨天没数据或今天没数据返回空。</summary>
     public string CompareYesterday()

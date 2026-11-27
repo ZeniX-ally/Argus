@@ -37,7 +37,7 @@ public class MaintenancePanel : Panel
     private Label _recentLabel = null!;
     private Button _btnPrimary = null!, _btnSecondary = null!;
 
-    private MaintenanceBoard.BoardSnapshot _snap = new();
+    private BoardSnapshot _snap = new();
     private volatile bool _refreshBusy;
     private int _refreshGen;
     private int _recentGen;
@@ -207,7 +207,7 @@ public class MaintenancePanel : Panel
         {
             try
             {
-                var snap = MaintenanceBoard.LoadSnapshotFor(_engine, from, to);
+                var snap = MaintenanceData.LoadSnapshotFor(_engine, from, to);
                 UiAsync.Post(this, () =>
                 {
                     try
@@ -232,7 +232,7 @@ public class MaintenancePanel : Panel
         });
     }
 
-    private void ApplySnapshot(MaintenanceBoard.BoardSnapshot snap)
+    private void ApplySnapshot(BoardSnapshot snap)
     {
         _snap = snap;
         PendingTodoCount = snap.Todos.Count;
@@ -258,7 +258,7 @@ public class MaintenancePanel : Panel
     }
 
     /// <summary>当前筛选下的条目：待确认 = 未确认待办；其余 = 对应状态的维修记录。</summary>
-    public static List<InboxEntry> EntriesFor(MaintenanceBoard.BoardSnapshot snap, int filter)
+    public static List<InboxEntry> EntriesFor(BoardSnapshot snap, int filter)
     {
         if (filter <= 0) return snap.Todos.Select(t => new InboxEntry { Todo = t }).ToList();
         var key = FilterStatus[Math.Clamp(filter, 0, FilterStatus.Length - 1)];
