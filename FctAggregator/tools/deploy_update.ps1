@@ -520,8 +520,9 @@ if ($pkgHasConfig) {
                     $legacyDropped += $prop.Name
                     continue
                 }
-                if ($null -eq $prop.Value) { continue }
-                if ($prop.Value -is [string] -and $prop.Value -eq '') { continue }
+                # 阶段3A 行为对齐 C# MergeConfigJson：现场值即使是空串/$null 也保留——
+                # 现场有意清空（如 webhook_url="" 关闭推送）不再被模板默认值复活。
+                # 注意：这是行为变化，空串语义分叉修复，发版说明需写明。
                 $pkg | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
             }
             if ($legacyDropped.Count -gt 0) {
