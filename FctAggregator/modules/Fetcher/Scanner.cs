@@ -39,14 +39,13 @@ public static class Scanner
     private static readonly Regex TesterStationRe = new(@"FCT\d+",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    private static readonly string[] IgnoredFailSteps = { "Get Unit Information", "UUT Status Err" };
+    // IgnoredFailSteps 单一来源已收敛至 FctAggregator.FailedTestExtractor（阶段3C 共享内核）。
+    // 行为微变：原 ignore 匹配为 Trim().Equals 全等不敏感（最严格/最宽松于过滤），现对齐权威
+    // Contains 子串大小写敏感（Core 口径）——「Get Unit Information2」这类含子串名字也会被过滤。
+    // Fetcher 特有的 GROUP 叶子语义（捕获无 TEST 的失败 GROUP 以组名为项）保留作扩展点，不对齐平铺。
 
-    private static bool IsIgnored(string name)
-    {
-        foreach (var ig in IgnoredFailSteps)
-            if (name.Trim().Equals(ig, StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
-    }
+    private static bool IsIgnored(string name) =>
+        FctAggregator.FailedTestExtractor.IsIgnored(name);
 
     public static List<Record> Scan(Config cfg, DateTime start, DateTime end,
                                     out ScanStats stats, Action<string>? log = null,
