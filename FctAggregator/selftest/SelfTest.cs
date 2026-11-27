@@ -122,6 +122,114 @@ class SelfTest
         var d2 = new Database(db);
         Check(true, "重复打开库（迁移幂等，无异常）");
 
+        Console.WriteLine("\n【阶段3C 共享内核】FailedTestExtractor 判定/过滤/建项 权威语义");
+        {
+            // 单一来源常量
+            Check(FctAggregator.FailedTestExtractor.IgnoredFailSteps.Length == 2
+                  && FctAggregator.FailedTestExtractor.IgnoredFailSteps.Contains("Get Unit Information")
+                  && FctAggregator.FailedTestExtractor.IgnoredFailSteps.Contains("UUT Status Err"),
+                  "内核: IgnoredFailSteps 单一来源两常量");
+
+            // IsIgnored 权威语义：Contains 子串 + 大小写敏感
+            Check(FctAggregator.FailedTestExtractor.IsIgnored("Get Unit Information"),
+                  "内核: 精确名命中忽略");
+            Check(FctAggregator.FailedTestExtractor.IsIgnored("8.1.5 Get Unit Information at step 3"),
+                  "内核: 子串命中也忽略（Contains 子串语义）");
+            Check(!FctAggregator.FailedTestExtractor.IsIgnored("get unit information"),
+                  "内核: 小写变体不忽略（大小写敏感权威口径）");
+            Check(FctAggregator.FailedTestExtractor.IsIgnored("UUT Status Err"),
+                  "内核: UUT Status Err 命中");
+            Check(!FctAggregator.FailedTestExtractor.IsIgnored("Voltage_Check"),
+                  "内核: 常规测项名不命中");
+            Check(!FctAggregator.FailedTestExtractor.IsIgnored(""),
+                  "内核: 空名不命中");
+            // 自定义清单可覆盖
+            Check(FctAggregator.FailedTestExtractor.IsIgnored("XABC", new[] { "XAB" }),
+                  "内核: 自定义忽略清单生效");
+            Check(!FctAggregator.FailedTestExtractor.IsIgnored("Get Unit Information", new[] { "XAB" }),
+                  "内核: 自定义清单覆盖后内置名不再忽略（覆盖语义）");
+
+            // TryBuild 判定 + 过滤 + 建项
+            var tbOk = FctAggregator.FailedTestExtractor.TryBuild(
+                "Failed", "P5V_LVX_LS", "5.9", "5.5", "4.5", "V", "LeGe");
+            Check(tbOk != null && tbOk.Name == "P5V_LVX_LS" && tbOk.Value == "5.9"
+                  && tbOk.Hilim == "5.5" && tbOk.Lolim == "4.5" && tbOk.Unit == "V" && tbOk.Rule == "LeGe",
+                  "内核: Failed TEST 建项字段齐全");
+            Check(FctAggregator.FailedTestExtractor.TryBuild(
+                      "Passed", "P5V_LVX_LS", "5.0", "5.5", "4.5", "V", "LeGe") == null,
+                  "内核: Passed 不建项");
+            Check(FctAggregator.FailedTestExtractor.TryBuild(
+                      "Failed", "Get Unit Information", "", "", "", "", "") == null,
+                  "内核: 命中忽略清单的 Failed 不建项");
+            Check(FctAggregator.FailedTestExtractor.TryBuild(
+                      "Failed", "Get Unit Information2", "", "", "", "", "") == null,
+                  "内核: 含子串 Get Unit Information 的变体名也被过滤（权威子串语义）");
+            Check(FctAggregator.FailedTestExtractor.TryBuild(
+                      "Failed", "get unit information", "", "", "", "", "") != null,
+                  "内核: 小写变体不被过滤（大小写敏感权威口径）");
+            // 缺省属性按空串
+            var tbNull = FctAggregator.FailedTestExtractor.TryBuild(
+                "Failed", "X", null, null, null, null, null);
+            Check(tbNull != null && tbNull.Value == "" && tbNull.Hilim == "" && tbNull.Lolim == ""
+                  && tbNull.Unit == "" && tbNull.Rule == "",
+                  "内核: 缺省属性按空串处理（与原三方一致）");
+
+            // XmlParser.Parse 端到端：失败项正确过滤
+            var kdir = Path.Combine(work, "kernel_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(kdir);
+            var kxml = Path.Combine(kdir, "O_Fts_PEU_G49_FCT6_SN001_20260901105125969_x.xml");
+            File.WriteAllText(kxml, """
+                <BATCH TIMESTAMP="2026-09-01T10:00:00">
+                  <FACTORY USER="op" TESTER="PEU_G49_FCT6"/>
+                  <PANEL STATUS="Failed"><DUT ID="SN001"/>
+                  <TEST NAME="Get Unit Information" STATUS="Failed"/>
+                  <TEST NAME="RealFail" STATUS="Failed" VALUE="5.9" HILIM="5.5" LOLIM="4.5" UNIT="V" RULE="LeGe"/>
+                  </PANEL>
+                </BATCH>
+                """);
+            var kpr = XmlParser.Parse(kxml);
+            Check(!kpr.Error && kpr.HasFailItems && kpr.FailedTests.Count == 1
+                  && kpr.FailedTests[0].Name == "RealFail",
+                  $"内核端到端: Core/XmlParser.Parse 忽略命中项被过滤、真实失败保留（实得 {kpr.FailedTests.Count} 项）");
+            Check(kpr.FailReason == "RealFail",
+                  $"内核端到端: FailReason 取首个非忽略失败（实得 {kpr.FailReason}）");
+
+            // 仅含忽略项的 FAIL：HasFailItems=false（触发 INTERRUPTED 降级的上游）
+            var kxml2 = Path.Combine(kdir, "F_Fts_PEU_G49_FCT6_SN002_20260901105200969_x.xml");
+            File.WriteAllText(kxml2, """
+                <BATCH TIMESTAMP="2026-09-01T10:00:00">
+                  <FACTORY USER="op" TESTER="PEU_G49_FCT6"/>
+                  <PANEL STATUS="Failed"><DUT ID="SN002"/>
+                  <TEST NAME="Get Unit Information" STATUS="Failed"/>
+                  <TEST NAME="UUT Status Err" STATUS="Failed"/>
+                  </PANEL>
+                </BATCH>
+                """);
+            var kpr2 = XmlParser.Parse(kxml2);
+            Check(!kpr2.Error && !kpr2.HasFailItems && kpr2.FailedTests.Count == 0,
+                  "内核端到端: 全忽略文件 HasFailItems=false FailedTests=0");
+
+            // DefaultResultParser 端到端：FAIL 链路 SawIgnoredFail 路径（result AUTO → INTERRUPTED）
+            var kparser = new FctAggregator.Parsing.DefaultResultParser(
+                FctAggregator.Parsing.ParserRuleSet.Default, "FCT1");
+            var koutAuto = kparser.Parse(
+                @"D:\Results\Offline\E3002781\20260901\O_Fts_x_SN002_20260901105200969.xml",
+                File.ReadAllText(kxml2));
+            Check(koutAuto != null && koutAuto.Result == "INTERRUPTED",
+                  $"内核端到端: DefaultResultParser AUTO 全忽略 → INTERRUPTED（实得 {koutAuto?.Result}）");
+            Check(koutAuto != null && !koutAuto.HasFailItems,
+                  "内核端到端: DefaultResultParser 全忽略 HasFailItems=false");
+            var koutMix = kparser.Parse(
+                @"D:\Results\Offline\E3002781\20260901\F_Fts_x_SN001_20260901105125969.xml",
+                File.ReadAllText(kxml));
+            Check(koutMix != null && koutMix.Result == "FAIL" && koutMix.HasFailItems
+                  && koutMix.FailedTests.Count == 1 && koutMix.FailedTests[0].Name == "RealFail",
+                  $"内核端到端: DefaultResultParser 混合文件 FAIL+HasFailItems（实得 result={koutMix?.Result} cnt={koutMix?.FailedTests.Count}）");
+            Check(koutMix != null && koutMix.FailReason == "RealFail",
+                  $"内核端到端: DefaultResultParser FailReason=首个非忽略失败（实得 {koutMix?.FailReason}）");
+            try { Directory.Delete(kdir, true); } catch { }
+        }
+
         Console.WriteLine("\n【时间识别】四种来源格式统一解析");
         Check(TimeUtil.Normalize("2026-07-22T12:47:00.213+08:00") == "2026-07-22 12:47:00",
               "ISO 带时区毫秒(BATCH TIMESTAMP)解析正确");
