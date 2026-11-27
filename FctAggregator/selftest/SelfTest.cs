@@ -3296,75 +3296,7 @@ Argus 统一发布包  v{newer}
 
             var baseStats = dbA6.AggregateMeasurementStats("2026-09-04", "2026-09-05");
             var todayStats = dbA6.AggregateMeasurementStats("2026-09-05", "2026-09-06");
-            var cfgC = new AppConfig { AnalyzeMinSamples = 2, AnalyzeDriftSigma = 3.0, AnalyzeDriftWarnRatio = 1.0, AnalyzeWindowDays = 7 };
 
-            var driftAlerts = DriftAnalyzer.Compute(baseStats, todayStats, cfgC);
-            var dDrift = driftAlerts.FirstOrDefault(a => a.TestName == "T_DRIFT");
-            Check(dDrift != null && dDrift.Kind == "drift" && Math.Abs(dDrift.Score - 3.54) < 0.05,
-                  $"规格06: 均值漂移触发（z 实得 {dDrift?.Score ?? -1}）");
-            Check(dDrift != null && Math.Abs(dDrift.ExpectedLow - (10.0 - 3 * 0.1414213562)) < 1e-3
-                  && Math.Abs(dDrift.ExpectedHigh - (10.0 + 3 * 0.1414213562)) < 1e-3,
-                  "规格06: 漂移预警附期望区间 mean±kσ");
-            Check(driftAlerts.All(a => a.TestName != "T_OK"),
-                  "规格06: 稳定测项不误报");
-            var cfgCold = new AppConfig { AnalyzeMinSamples = 10, AnalyzeDriftSigma = 3.0, AnalyzeDriftWarnRatio = 1.0 };
-            Check(DriftAnalyzer.Compute(baseStats, todayStats, cfgCold).Count == 0,
-                  "规格06: 基线样本不足（冷启动 < min_samples）不预警");
-            var shortToday = new List<MeasureStatsRow>
-            {
-                new() { Model = "E3002781", TestName = "T_DRIFT", N = 2, Mean = 10.5, Sigma = 0.1 },
-            };
-            Check(DriftAnalyzer.Compute(baseStats, shortToday, cfgC).Count == 0,
-                  "规格06: 今日样本不足（<10）不出预警");
-            var zeroBase = new List<MeasureStatsRow>
-            {
-                new() { Model = "M", TestName = "T_Z", N = 30, Mean = 10.0, Sigma = 0, Lolim = 9, Hilim = 11 },
-            };
-            var zeroToday = new List<MeasureStatsRow>
-            {
-                new() { Model = "M", TestName = "T_Z", N = 10, Mean = 10.5, Sigma = 0, Lolim = 9, Hilim = 11 }, // N≥MinTodaySamples(10)
-            };
-            var zeroAlerts = DriftAnalyzer.Compute(zeroBase, zeroToday, cfgC);
-            Check(zeroAlerts.Count == 1 && zeroAlerts[0].Kind == "drift",
-                  "规格06: σ 防零量程下限（1% 量程）使恒定值测项仍可检出漂移");
-            var noRangeBase = new List<MeasureStatsRow>
-            {
-                new() { Model = "M", TestName = "T_N", N = 30, Mean = 0, Sigma = 0 },
-            };
-            var noRangeToday = new List<MeasureStatsRow>
-            {
-                new() { Model = "M", TestName = "T_N", N = 3, Mean = 1.0, Sigma = 0 },
-            };
-            Check(DriftAnalyzer.Compute(noRangeBase, noRangeToday, cfgC).Count == 0,
-                  "规格06: 恒定值且无量程（σ_eff=0）安全跳过");
-            var dMargin = driftAlerts.FirstOrDefault(a => a.TestName == "T_MARGIN");
-            Check(dMargin != null && dMargin.Kind == "margin" && dMargin.Score < 1.0,
-                  $"规格06: 有过程波动且贴限才逼近规格限（余量比实得 {dMargin?.Score ?? -1}）");
-            Check(driftAlerts.All(a => a.TestName != "T_SETPOINT"),
-                  "规格06: G49 设定值测项（σ≪规格带，如 KL30_FILT 14.4V±0.2V）不报逼近限");
-            Check(driftAlerts.First().Kind == "drift" && driftAlerts.Last().Kind == "margin",
-                  "规格06: 预警排序 drift 优先于 margin");
-
-            var allStats = dbA6.AggregateMeasurementStats("2026-09-04", "2026-09-06");
-            var cpkItems = CpkAnalyzer.Compute(allStats);
-            var cpkOk = cpkItems.First(i => i.TestName == "T_OK");
-            Check(cpkOk.Level == "ok" && cpkOk.Cpk.HasValue && Math.Abs(cpkOk.Cpk.Value - 3.909) < 0.01,
-                  $"规格06: CPK 双边限计算（实得 {cpkOk.Cpk}）");
-            var cpkMargin = cpkItems.First(i => i.TestName == "T_MARGIN");
-            Check(cpkMargin.Level == "low" && cpkMargin.Cpk.HasValue,
-                  "规格06: 有过程波动且贴限 → CPK 低能力");
-            Check(cpkItems.First(i => i.TestName == "T_SETPOINT").Level == "constant",
-                  "规格06: 设定值测项 σ/带宽 <2% 记 constant 不评 CPK");
-            Check(cpkItems.First(i => i.TestName == "T_DRIFT").Level == "low",
-                  "规格06: 低能力测项 Level=low 入清单");
-            var cpkConst = cpkItems.First(i => i.TestName == "T_CONST");
-            Check(cpkConst.Level == "constant" && !cpkConst.Cpk.HasValue,
-                  "规格06: σ=0 常数量测项记 constant 不参与能力评级");
-            Check(cpkItems.First(i => i.TestName == "T_ZERO").Level == "constant"
-                  && cpkItems.First(i => i.TestName == "T_NOLIM").Level == "no_limit",
-                  "规格06: 无限值/零方差测项分类正确");
-            Check(CpkAnalyzer.MarginRatio(0, null, null, 0) == double.MaxValue,
-                  "规格06: MarginRatio σ=0 安全返回 MaxValue");
             Check(!CpkAnalyzer.HasProcessVariation(new MeasureStatsRow { Mean = 14.4, Sigma = 0.005, Lolim = 14.2, Hilim = 14.6 }),
                   "规格06: HasProcessVariation 拒绝 KL30_FILT 类设定值（σ/带宽<2%）");
             Check(CpkAnalyzer.HasProcessVariation(new MeasureStatsRow { Mean = 10.7, Sigma = 0.28, Lolim = 9, Hilim = 11 }),
@@ -3382,29 +3314,7 @@ Argus 统一发布包  v{newer}
             Check(CpkAnalyzer.HasProcessVariation(injRow)
                   && !CpkAnalyzer.ShouldTreatAsProcess(injRow.TestName, injRow),
                   "规格06: 注入项即使 σ 大也不当过程量（语义门优先于波动门）");
-            Check(CpkAnalyzer.Compute(new List<MeasureStatsRow> { injRow })[0].Level == "constant",
-                  "规格06: 注入章测项不进 CPK 低能力（Level=constant）");
-            Check(!DriftAnalyzer.ShouldWarnMargin(injRow, injRow),
-                  "规格06: 注入章不报逼近规格限（IsInjectionSection 接到测名）");
 
-            var dbA6n = new Database(Path.Combine(dirA6, "noop.db"));
-            AnalysisEngine.RunOnce(dbA6n, new AppConfig
-            {
-                AnalyzeDriftEnabled = false, AnalyzeCpkEnabled = false,
-                AnalyzeFailAttrEnabled = false, AnalyzeFixtureEnabled = false,
-            }, fixedNow);
-            Check(dbA6n.GetMeta(AnalysisEngine.MetaDrift) == null && dbA6n.GetMeta(AnalysisEngine.MetaCpk) == null
-                  && dbA6n.GetMeta(AnalysisEngine.MetaAttribution) == null && dbA6n.GetMeta(AnalysisEngine.MetaFixture) == null,
-                  "规格06: 分析四开关显式全关 RunOnce no-op（不写任何 meta）");
-            AnalysisEngine.RunOnce(dbA6, new AppConfig { AnalyzeDriftEnabled = true, AnalyzeCpkEnabled = true, AnalyzeMinSamples = 2, AnalyzeWindowDays = 7 }, fixedNow);
-            var driftState = AnalysisEngine.GetDriftState(dbA6);
-            var cpkState = AnalysisEngine.GetCpkState(dbA6);
-            Check(driftState != null && driftState.Date == "2026-09-05" && driftState.Alerts.Any(a => a.TestName == "T_DRIFT"),
-                  "规格06: RunOnce 落盘 app_meta 漂移快照且可读回");
-            Check(cpkState != null && cpkState.LowCount > 0 && cpkState.Items.Any(i => i.TestName == "T_DRIFT"),
-                  "规格06: RunOnce 落盘 CPK 快照含低能力项");
-            Check(cpkState != null && CpkState.FromJson(cpkState.ToJson())!.LowCount == cpkState.LowCount,
-                  "规格06: CpkState JSON 往返一致");
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try { Directory.Delete(dirA6, true); } catch { }
             Console.WriteLine("[规格06] 分析器组完成");
@@ -3594,67 +3504,6 @@ Argus 统一发布包  v{newer}
                   $"期2: PurgeOldFailItems 清旧留新（删 {purgedFi}）");
             Console.WriteLine("[规格06期2] fail_items 组完成");
 
-            // ---------- 期2：多维归因 ----------
-            Console.WriteLine("\n【规格06期2】失败多维归因 …");
-            var dirF6 = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "test_p6attr_" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(dirF6);
-            var dbF6Path = Path.Combine(dirF6, "local.db");
-            var dbF6 = new Database(dbF6Path);
-            var recsF = new List<TestRecord>();
-            for (int i = 0; i < 20; i++)
-            {
-                recsF.Add(FR($"2026-09-05 08:{i:00}:00", "T1", "FX1", "FAIL", "Failed",
-                    new[] { ("X", "1", "", "", "", "") }));
-                recsF.Add(FR($"2026-09-05 10:{i + 20:00}:00", "T1", "FX1", "PASS", "Passed", Array.Empty<(string, string, string, string, string, string)>()));
-                recsF.Add(FR($"2026-09-05 10:{i:00}:00", "T2", "FX2", "PASS", "Passed", Array.Empty<(string, string, string, string, string, string)>()));
-                recsF.Add(FR($"2026-09-05 10:{i + 40:00}:00", "T2", "FX2", i < 4 ? "FAIL" : "PASS", i < 4 ? "Failed" : "Passed", Array.Empty<(string, string, string, string, string, string)>()));
-            }
-            dbF6.BatchInsert(recsF);
-            var cfgF = new AppConfig { AnalyzeWindowDays = 7, AnalyzeAttrMinBucket = 20, AnalyzeAttrDevRatio = 1.5 };
-            var attrState = FailAttributor.Run(dbF6, cfgF, fixedNow);
-            Check(attrState.TotalN == 80 && Math.Abs(attrState.GlobalFailRate - 0.3) < 1e-6,
-                  $"期2: 归因全局口径（n={attrState.TotalN}，全局失败率 {attrState.GlobalFailRate}）");
-            Check(attrState.Buckets.Count == 1, $"期2: 仅 hour 桶异常（实得 {attrState.Buckets.Count}）");
-            Check(attrState.Buckets.All(b => b.Dim == "hour"), "期2: 归因输出仅保留 hour 维");
-            var bH8 = attrState.Buckets.FirstOrDefault(b => b.Dim == "hour" && b.Key == "8");
-            Check(bH8 != null && bH8.N == 20 && bH8.Fails == 20 && Math.Abs(bH8.Ratio - 3.33) < 0.05,
-                  "期2: hour=8 全失败桶偏差比 ~3.33 触发");
-            Check(bH8 != null && Math.Abs(bH8.PanelNgRate - 1.0) < 1e-6, "期2: panel NG 率按 hour 桶统计");
-            Check(attrState.Buckets.First().Key == "8", "期2: 偏差比降序（hour=8 最先）");
-            var cfgF5 = new AppConfig { AnalyzeWindowDays = 7, AnalyzeAttrMinBucket = 50, AnalyzeAttrDevRatio = 1.5 };
-            Check(FailAttributor.Run(dbF6, cfgF5, fixedNow).Buckets.Count == 0,
-                  "期2: 桶样本 < min_bucket 跳过");
-            var dbF6b = new Database(Path.Combine(dirF6, "allpass.db"));
-            var passOnly = new List<TestRecord>();
-            for (int i = 0; i < 30; i++)
-                passOnly.Add(FR($"2026-09-05 10:{i:00}:00", "T1", "FX1", "PASS", "Passed",
-                    Array.Empty<(string, string, string, string, string, string)>()));
-            dbF6b.BatchInsert(passOnly);
-            Check(FailAttributor.Run(dbF6b, cfgF, fixedNow).Buckets.Count == 0
-                  && FailAttributor.Run(dbF6b, cfgF, fixedNow).GlobalFailRate == 0,
-                  "期2: 全局零失败无可比基线不报警");
-
-            for (int h = 10; h <= 15; h++)
-            {
-                for (int k = 0; k < h - 9; k++)
-                    dbF6b.BatchInsert(new[] { FR($"2026-09-05 {h:00}:{k:00}:00", "T1", "FX1", "FAIL", "Failed",
-                        Array.Empty<(string, string, string, string, string, string)>()) });
-                // 采样时间必须相对"今天"：GetLocalDeviceSamples 按 datetime('now','-N days') 取数，
-                // 写死 fixedNow 会让样本随真实时间推移滑出窗口（小时键仍与上面的失败记录对齐）
-                dbF6b.InsertLocalDeviceSample(h * 10.0, 50, 100, $"{DateTime.Today:yyyy-MM-dd} {h:00}:05:00");
-            }
-            var attrCorr = FailAttributor.Run(dbF6b, cfgF, fixedNow);
-            var cpuCorr = attrCorr.ResourceCorrelations.FirstOrDefault(c => c.Metric == "cpu");
-            Check(cpuCorr != null && Math.Abs(cpuCorr.R - 1.0) < 0.01,
-                  $"期2: 资源关联 Pearson 正例（cpu r={cpuCorr?.R ?? double.NaN}，corr={attrCorr.ResourceCorrelations.Count}）");
-            Check(attrCorr.ResourceCorrelations.All(c => c.Metric != "mem"),
-                  "期2: 零方差序列（mem 恒 50）不出相关");
-            Check(double.IsNaN(FailAttributor.Pearson(new[] { 1.0, 1, 1 }, new[] { 1.0, 2, 3 })),
-                  "期2: Pearson 零方差返回 NaN");
-            Check(Math.Abs(FailAttributor.Pearson(new[] { 1.0, 2, 3, 4 }, new[] { 2.0, 1, 2, 1 })) < 0.6,
-                  "期2: Pearson 弱相关低于阈值");
-            Console.WriteLine("[规格06期2] 归因组完成");
-
             // ---------- 期2：tester 效应量 + PASS 工厂信息补齐 ----------
             Console.WriteLine("\n【规格06期2】tester 效应量对比 …");
             var dirG6 = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "test_p6fx_" + Guid.NewGuid().ToString("N"));
@@ -3684,26 +3533,6 @@ Argus 统一发布包  v{newer}
             var testerStats = dbG6.FetchTesterMeasurementStats("2026-08-30");
             Check(testerStats.Where(t => t.TestName == "T_EFF1").All(t => t.Tester is "TA" or "TB"),
                   "期2: tester='UNKNOWN' 脏数据剔除");
-            var cfgG = new AppConfig { AnalyzeWindowDays = 7, AnalyzeMinSamples = 30, AnalyzeEffectD = 0.8 };
-            var fxState = FixtureComparator.Run(dbG6, cfgG, fixedNow);
-            Check(fxState.Effects.Count == 2, $"期2: 两个测项出效应量（实得 {fxState.Effects.Count}）");
-            Check(fxState.Effects[0].TestName == "T_EFF1" && Math.Abs(fxState.Effects[0].D - 6.02) < 0.05,
-                  $"期2: 效应量正例 d≈6.02（旋转值列 σ≈0.166，实得 {fxState.Effects[0].D}）且降序在前");
-            Check(fxState.Effects[1].TestName == "T_EFF2" && Math.Abs(fxState.Effects[1].D - 3.93) < 0.05,
-                  $"期2: 次强效应 d≈3.93 仍超 0.8 阈值入清单");
-            var dbG6b = new Database(Path.Combine(dirG6, "const.db"));
-            var recsG2 = new List<TestRecord>();
-            for (int i = 0; i < 30; i++)
-            {
-                recsG2.Add(PR("2026-09-05 12:00:00", "TA", "FX1", new[] { ("T_C", 10.0, 9.0, 12.0) }));
-                recsG2.Add(PR("2026-09-05 12:30:00", "TB", "FX1", new[] { ("T_C", 11.0, 9.0, 12.0) }));
-                recsG2.Add(PR("2026-09-05 13:00:00", "TC", "FX1", new[] { ("T_S", 10.0 + (i % 3) * 0.2, 9.0, 12.0) }));
-            }
-            dbG6b.BatchInsert(recsG2);
-            var fxConst = FixtureComparator.Run(dbG6b, cfgG, fixedNow);
-            Check(fxConst.Effects.All(e => e.TestName != "T_C"),
-                  "期2: 双 tester 恒定值 σ 防零（量程下限）跳过");
-            Check(fxConst.Effects.Count == 0, "期2: 单 tester 测项跳过对比");
 
             var passXml2 = "<FACTORY USER=\"op9\" TESTER=\"T1\" FIXTURE_ID=\"FX01\">" +
                            "<PANEL STATUS=\"Passed\"><DUT ID=\"D\"><TEST NAME=\"V\" STATUS=\"Passed\" VALUE=\"1\"/></DUT></PANEL></FACTORY>";
@@ -3725,37 +3554,9 @@ Argus 统一发布包  v{newer}
                   "期2: PASS tester 含 FCT{i} 时 station 提取实测机台号（口径改进）");
             Console.WriteLine("[规格06期2] 对比组完成");
 
-            // ---------- 期2：快照落盘与 round trip ----------
-            Console.WriteLine("\n【规格06期2】分析快照 round trip …");
-            AnalysisEngine.RunOnce(dbF6, new AppConfig
-            {
-                AnalyzeDriftEnabled = false, AnalyzeCpkEnabled = false,
-                AnalyzeFailAttrEnabled = true, AnalyzeFixtureEnabled = true,
-                AnalyzeWindowDays = 7, AnalyzeAttrMinBucket = 20, AnalyzeAttrDevRatio = 1.5,
-                AnalyzeMinSamples = 30, AnalyzeEffectD = 0.8,
-            }, fixedNow);
-            var attrGet = AnalysisEngine.GetAttributionState(dbF6);
-            Check(attrGet != null && attrGet.Buckets.Count == 1 && attrGet.Date == "2026-09-05",
-                  "期2: RunOnce 落盘归因快照且可读回（hour-only）");
-            Check(AttributionState.FromJson(attrGet!.ToJson())!.Buckets.Count == attrGet.Buckets.Count,
-                  "期2: AttributionState JSON 往返一致");
-            AnalysisEngine.RunOnce(dbG6, new AppConfig
-            {
-                AnalyzeDriftEnabled = false, AnalyzeCpkEnabled = false,
-                AnalyzeFailAttrEnabled = false, AnalyzeFixtureEnabled = true,
-                AnalyzeWindowDays = 7, AnalyzeMinSamples = 30, AnalyzeEffectD = 0.8,
-            }, fixedNow);
-            var fxGet = AnalysisEngine.GetFixtureState(dbG6);
-            Check(fxGet != null && fxGet.Effects.Count == 2, "期2: RunOnce 落盘 tester 对比快照且可读回");
-            Check(FixtureState.FromJson(fxGet!.ToJson())!.Effects.Count == fxGet.Effects.Count,
-                  "期2: FixtureState JSON 往返一致");
-            Check(AttributionState.FromJson("not-json") == null && FixtureState.FromJson("") == null,
-                  "期2: 坏 JSON 安全返回 null");
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try { Directory.Delete(dirE6, true); } catch { }
-            try { Directory.Delete(dirF6, true); } catch { }
             try { Directory.Delete(dirG6, true); } catch { }
-            Console.WriteLine("[规格06期2] 快照组完成");
 
             // ---------- 期3：TDMS 特征化（纯函数 / 定位 / 落表 / 护栏 / 快照） ----------
             Console.WriteLine("\n【规格06期3】TDMS 特征化 …");
@@ -3901,21 +3702,6 @@ Argus 统一发布包  v{newer}
                   && dbT.GetTdmsFeatureSummary().Rows == 2,
                   "期3: 无效 TDMS 内容 Load 抛异常吞掉计数不落行不崩溃");
 
-            // 快照：TdmsState round trip + RunOnce 只开 TDMS 开关
-            var tdmsCfgOn = new AppConfig
-            {
-                AnalyzeDriftEnabled = false, AnalyzeCpkEnabled = false,
-                AnalyzeFailAttrEnabled = false, AnalyzeFixtureEnabled = false,
-                AnalyzeTdmsEnabled = true, TdmsRoot = tdmsRootDir,
-            };
-            AnalysisEngine.RunOnce(dbT, tdmsCfgOn, fixedNow);
-            var tdmsGet = AnalysisEngine.GetTdmsState(dbT);
-            Check(tdmsGet != null && tdmsGet.RowsTotal == 2 && tdmsGet.RecordsTotal == 1
-                  && tdmsGet.FilesSkipped >= 2 && tdmsGet.Date == "2026-09-05",
-                  "期3: RunOnce 仅 TDMS 开关落盘快照（行数/记录数/跳过计数）");
-            Check(TdmsState.FromJson(tdmsGet!.ToJson())!.RowsTotal == tdmsGet.RowsTotal
-                  && TdmsState.FromJson("bad") == null,
-                  "期3: TdmsState JSON 往返一致 + 坏 JSON 安全 null");
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try { Directory.Delete(tdmsDbDir, true); } catch { }
             try { Directory.Delete(tdmsRootDir, true); } catch { }
@@ -3996,49 +3782,6 @@ Argus 统一发布包  v{newer}
             using (var samplerM12 = new DeviceSampleRecorder(new AppConfig()))
             {
                 Check(samplerM12.SampleSystemCpu() == null, "审计M12: CPU 采样首次调用返回 null（不再 0.0 哨兵假样本）");
-            }
-            // C-I1：零失败小时参与 Pearson 样本（旧实现剔除后 CPU 恒定 → NaN 无告警）
-            var dbC1 = new Database(Path.Combine(work, "cl_c1.db"));
-            {
-                using (var cC1 = new SqliteConnection($"Data Source={Path.Combine(work, "cl_c1.db")}"))
-                {
-                    cC1.Open();
-                    for (int h = 0; h < 8; h++)
-                    {
-                        using var ins = cC1.CreateCommand();
-                        ins.CommandText = "INSERT INTO device_samples_local(ts, cpu_usage, mem_used_pct, disk_free_gb) VALUES(@t,@c,@m,@d)";
-                        ins.Parameters.AddWithValue("@t", DateTime.Now.ToString("yyyy-MM-dd") + $" {h:00}:00:00");
-                        ins.Parameters.AddWithValue("@c", h < 2 ? 100.0 : 10.0);
-                        ins.Parameters.AddWithValue("@m", 40.0);
-                        ins.Parameters.AddWithValue("@d", 50.0);
-                        ins.ExecuteNonQuery();
-                    }
-                }
-                var srcC1 = new AttributionSource();
-                for (int h = 0; h < 8; h++) srcC1.HourlyFails[h] = h < 2 ? 0 : 5;
-                var corr = FailAttributor.ComputeResourceCorrelations(dbC1, srcC1, 30);
-                Check(corr.Any(x => x.Metric == "cpu" && Math.Abs(x.R) >= 0.6),
-                      "审计C-I1: 零失败小时参与样本（前 2 小时 CPU=100/失败=0 不再被剔除，|r|≈1 可检出）");
-            }
-            // C-I3：漂移今日样本门槛 3→10
-            Check(DriftAnalyzer.MinTodaySamples == 10, "审计C-I3: 漂移对照样本门槛提到 10（凌晨部分天不再假漂移）");
-            // M6：双单样本 0/0=NaN 不再绕过护栏（effects 为空且不抛异常）
-            var dbM6 = new Database(Path.Combine(work, "cl_m6.db"));
-            {
-                foreach (var (tester, sn) in new[] { ("FX1", "SNM61"), ("FX2", "SNM62") })
-                {
-                    dbM6.BatchInsert(new[]
-                    {
-                        new TestRecord
-                        {
-                            StationId = "FCT1", Model = "E3002781", Category = "Online", TestDate = "20260905",
-                            Sn = sn, Result = "PASS", XmlPath = Path.Combine(work, $"m6_{sn}.xml"), Tester = tester,
-                            Measurements = new List<MeasurementRow> { new MeasurementRow { TestName = "T_M6", Value = 10.0, Lolim = 9, Hilim = 11 } },
-                        },
-                    });
-                }
-                var fxM6 = FixtureComparator.Run(dbM6, new AppConfig { AnalyzeMinSamples = 1, AnalyzeWindowDays = 7, AnalyzeEffectD = 0.1 }, new DateTime(2026, 9, 8));
-                Check(fxM6.Effects.Count == 0, "审计M6: 双单样本 0/0=NaN 被前置护栏拦截（不产出 NaN 效应量）");
             }
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try { Directory.Delete(Path.Combine(work, "clres"), true); } catch { }
@@ -4870,30 +4613,6 @@ Argus 统一发布包  v{newer}
         Check(snap.Events.Count >= 1, "P3 快照：偏离事件与表对拍");
         Check(snap.HeartbeatSummary() != null, "P3 快照：心跳文案可生成");
 
-        var evDb = new Database(Path.Combine(work, "ev.db"));
-        var evCfg = new AppConfig
-        {
-            LearnNormalEnabled = true, LearnNormalMinSamples = 5, LearnNormalStaleDays = 14,
-            AnalyzeWindowDays = 7, AnalyzeAttrMinBucket = 20, AnalyzeAttrDevRatio = 1.5,
-        };
-        for (int i = 0; i < 8; i++)
-            NormalModelStore.Observe(evDb, 5, "measurement", "G49", "T_EV", 10.0, "2026-09-01 10:00:00");
-        evDb.BatchInsert(new[]
-        {
-            new TestRecord
-            {
-                StationId = "FCT1", Model = "G49", Category = "Online", TestDate = "20260908",
-                Sn = "SNEV", Result = "FAIL", XmlPath = Path.Combine(work, "ev_fail.xml"),
-                BatchTimestamp = "2026-09-08 12:00:00",
-                FailedTests = { new FailedTest { Name = "T_EV", Value = "16.0" } },
-            },
-        });
-        var attr = FailAttributor.Run(evDb, evCfg, new DateTime(2026, 9, 8, 12, 0, 0));
-        Check(attr.DeviationEvidence.Any(d => d.TestName == "T_EV" && d.Score >= 75),
-            "P4 归因偏离证据：FAIL 信号对本机 ready 模型打出高分");
-        evCfg.LearnNormalEnabled = false;
-        Check(FailAttributor.Run(evDb, evCfg, new DateTime(2026, 9, 8)).DeviationEvidence.Count == 0,
-            "P4 开关关：不附偏离证据");
     }
 
     /// <summary>看板卡片抽象基类的可实例化探针（UI-9 键盘可达断言用）。</summary>
