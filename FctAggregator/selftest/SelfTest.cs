@@ -960,13 +960,6 @@ class SelfTest
             Check(t.ListTodoView().Any(x => x.Title == "Check_CAN_Bus"),
                   "**删掉维修记录后待办自动回来**（待办删不掉）");
 
-#pragma warning disable CS0618
-            t.DismissTodo("Check_CAN_Bus", St, "E3002781");
-#pragma warning restore CS0618
-            t.SyncTodoItems(30);
-            Check(t.ListTodoView().Any(x => x.Title == "Check_CAN_Bus"),
-                  "**写入 dismissed_todos 也不会让待办消失**（不读忽略名单）");
-
             var t2 = new Database(tdb);
             var cntBeforeReopen = t2.ListTodoView().First(x => x.Title == "5V_Rail").TotalCount;
             t2.SyncTodoItems(30);

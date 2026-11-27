@@ -279,15 +279,6 @@ public sealed partial class Database
 
             using var cmd6 = conn.CreateCommand();
             cmd6.CommandText = @"
-                CREATE TABLE IF NOT EXISTS todo_sync_state (
-                    origin_machine TEXT NOT NULL,
-                    todo_id INTEGER NOT NULL,
-                    owner TEXT,
-                    state TEXT,
-                    version INTEGER NOT NULL DEFAULT 0,
-                    updated_at TEXT,
-                    PRIMARY KEY (origin_machine, todo_id)
-                );
                 -- 审计修复：就地更新（UPDATE，id 不变）的 FAIL 记录进不了「id > 水位」的待办增量扫描，
                 -- 导致「告警有、待办无」。BatchUpsert 更新 FAIL 行时把 id 记这里，SyncTodoItems 消费后清空。
                 CREATE TABLE IF NOT EXISTS todo_rescan_ids (
@@ -3451,20 +3442,6 @@ public sealed partial class Database
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT COUNT(*) FROM todo_items WHERE state='pending'";
         return Convert.ToInt32(cmd.ExecuteScalar() ?? 0);
-    }
-
-    [Obsolete("待办来自真实不良，不得忽略；待办视图已不再读 dismissed_todos。")]
-    public void DismissTodo(string failItem, string stationId, string model)
-    {
-        using var conn = Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"
-            INSERT OR IGNORE INTO dismissed_todos(fail_item, station_id, model)
-            VALUES (@item, @st, @model)";
-        cmd.Parameters.AddWithValue("@item", failItem);
-        cmd.Parameters.AddWithValue("@st", stationId);
-        cmd.Parameters.AddWithValue("@model", (object?)model ?? "");
-        cmd.ExecuteNonQuery();
     }
 
     public int AcknowledgeTodo(int todoId, MaintenanceRecord rec)
