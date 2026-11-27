@@ -63,7 +63,6 @@ Argus.exe                    主程序 GUI
 Argus.exe fetch --help       取数打包工具
 Argus.exe tdms [文件.tdms]   TDMS 波形查看
 Argus.exe rank               FAIL 排行导出
-Argus.exe upgrade            图形化升级向导
 Argus.exe backfill [--days N]  历史 PASS 测量值/失败明细/TDMS 回填（规格06）
 ```
 
@@ -86,7 +85,7 @@ Argus.exe backfill [--days N]  历史 PASS 测量值/失败明细/TDMS 回填（
 ## 升级
 
 - **自动**：把 `Argus-v{ver}-update.zip` 放进机台 `data/updates`，程序 5 分钟周期检测后自动暂存 → 托盘提示 → 分离进程重启提交，失败自动回滚
-- **手动**：`Argus.exe upgrade` 图形化向导，或 `deploy_update.ps1 -Execute`
+- **手动**：`deploy_update.ps1 -Execute`（图形化升级向导已于 v3.66.1 淘汰）
 - 升级不触碰 `data\` / `logs\`，老机台库由程序启动时幂等补表，向下兼容
 
 ## 目录结构

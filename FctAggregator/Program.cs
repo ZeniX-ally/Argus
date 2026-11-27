@@ -84,9 +84,6 @@ static class Program
                 case "rank":
                     return RunToolGui(() => new FctFailRanker.MainForm());
 
-                case "upgrade":
-                    return FctAggregator.modules.Upgrader.UpgradeEntry.Run();
-
                 case "backfill":
                     EnsureConsole();
                     return BackfillTool.Run(rest);

@@ -35,18 +35,17 @@ Argus.exe fetch --help       # 取数工具命令行
 ```
 FctAggregator/
 ├── FctAggregator.csproj      唯一工程（WinExe，StartupObject = FctAggregator.Program）
-├── Program.cs                入口（子命令分发：GUI / fetch / tdms / rank / upgrade / backfill / learn / logs）
+├── Program.cs                入口（子命令分发：GUI / fetch / tdms / rank / backfill / learn / logs）
 ├── Core/                     采集引擎与数据模型（Engine/Processor/XmlParser/StationDetector/BackfillTool/FctProgramBackup/...）
 ├── Db/                       Database（本机库：建表/入库/统计/维修/待办/分析表，幂等 Init，按功能 partial 拆分）+ DbMaintenance（每日维护器）+ StorageOptimizer（存储健康/优化）
 ├── Intelligence/             正常态自学习（LearningEngine/NormalLearners/DeviationScorer/LearnPipeline/...）；漂移/CPK/归因/TDMS 类保留但生产链路无调用（v3.50.0）
 ├── Ui/                       WinForms 全家（MainForm/LearningPanel/各 Maintenance/FailList Panel/Theme/UiWidgets/...）
 ├── Infra/                    横切基础设施（Config/ConfigWatcher/Logger/TimeUtil/CsvUtil/Xlsx/FeishuNotifier/UpdateChecker）
 ├── Parsing/                  插件式 XML 解析器（IResultParser / ParserRegistry）
-├── modules/                  四个工具箱模块，各自保留 namespace
+├── modules/                  三个工具箱模块，各自保留 namespace
 │   ├── FailRanker/           FctFailRanker
 │   ├── Fetcher/              FctFetcher
-│   ├── TdmsViewer/           FctTdmsViewer
-│   └── Upgrader/             upgrade 子命令升级向导
+│   └── TdmsViewer/           FctTdmsViewer
 ├── selftest/                 主自检（1273 项断言，聚合用例已于 v3.31.0 裁剪）
 ├── tools/                    打包与冒烟脚本（xlsx 长相新旧对比 xlsx_check/xlsxdump）
 ├── 更新日志.md               面向技术（改了什么、为什么、踩了什么坑）
